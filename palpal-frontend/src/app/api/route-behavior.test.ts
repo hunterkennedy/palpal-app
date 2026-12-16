@@ -1,0 +1,311 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+
+const authState = vi.hoisted(() => ({ cookie: undefined as string | undefined }));
+
+vi.mock('next/headers', () => ({
+  cookies: vi.fn(async () => ({
+    get: (name: string) =>
+      name === 'palpal_admin_session' && authState.cookie
+        ? { value: authState.cookie }
+        : undefined,
+  })),
+}));
+
+const ORIGINAL_ENV = { ...process.env };
+let fetchMock: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  vi.resetModules();
+  authState.cookie = undefined;
+  process.env = {
+    ...ORIGINAL_ENV,
+    CONDUCTOR_URL: 'http://conductor.test',
+    CONDUCTOR_ADMIN_KEY: 'admin-secret',
+    BLURB_API_KEY: 'worker-secret',
+    JWT_SECRET: 'a-long-test-secret-that-is-at-least-32-chars',
+    ADMIN_PASSWORD: 'admin-password',
+    NODE_ENV: 'production',
+    ALLOWED_ORIGINS: '',
+  };
+  fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => {
+  process.env = { ...ORIGINAL_ENV };
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function loadAdminProxy() {
+  return import('./admin/[...path]/route');
+}
+
+async function loadWorkerProxy() {
+  return import('./worker/[...path]/route');
+}
+
+async function loadAnalyticsSearch() {
+  return import('./analytics/search/route');
+}
+
+async function loadAnalyticsOpen() {
+  return import('./analytics/open/route');
+}
+
+async function makeAdminToken() {
+  const { createAdminToken } = await import('@/lib/auth');
+  return createAdminToken();
+}
+
+function jsonRequest(url: string, body: unknown, headers: Record<string, string> = {}, method = 'POST') {
+  return new NextRequest(url, {
+    method,
+    headers: {
+      host: 'palpal.example',
+      origin: 'https://palpal.example',
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json',
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('analytics ingestion routes', () => {
+  it('drops GPC, DNT, cross-origin, oversized, and admin-originated events', async () => {
+    const { POST } = await loadAnalyticsSearch();
+    const body = {
+      query: 'hello', result_count: 1, podcast_filter: null,
+      top_podcast_ids: [], corrected: false,
+    };
+
+    const gpc = await POST(jsonRequest('https://palpal.example/api/analytics/search', body, { 'sec-gpc': '1' }));
+    const dnt = await POST(jsonRequest('https://palpal.example/api/analytics/search', body, { dnt: '1' }));
+    const cross = await POST(jsonRequest('https://palpal.example/api/analytics/search', body, {
+      origin: 'https://evil.example', 'sec-fetch-site': 'cross-site',
+    }));
+    const oversized = await POST(new NextRequest('https://palpal.example/api/analytics/search', {
+      method: 'POST',
+      headers: {
+        host: 'palpal.example', origin: 'https://palpal.example',
+        'sec-fetch-site': 'same-origin', 'content-type': 'application/json',
+      },
+      body: 'x'.repeat(5000),
+    }));
+    expect([gpc.status, dnt.status, cross.status, oversized.status]).toEqual([204, 204, 204, 204]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    authState.cookie = await makeAdminToken();
+    const admin = await POST(jsonRequest('https://palpal.example/api/analytics/search', body));
+    expect(admin.status).toBe(204);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards valid same-origin search and open events with server admin key', async () => {
+    const { POST } = await loadAnalyticsSearch();
+    const search = await POST(jsonRequest(
+      'https://palpal.example/api/analytics/search',
+      {
+        query: ' hello <b>world</b> ', result_count: 2, podcast_filter: 'pal',
+        top_podcast_ids: ['pal'], corrected: true,
+      },
+      { 'cf-connecting-ip': '203.0.113.7' },
+    ));
+    expect(search.status).toBe(204);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://conductor.test/analytics/search');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer admin-secret');
+    expect((init.headers as Record<string, string>)['X-Forwarded-For']).toBe('203.0.113.7');
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      query: 'hello world', result_count: 2, podcast_filter: 'pal', corrected: true,
+    });
+    expect(init.cache).toBe('no-store');
+
+    fetchMock.mockClear();
+    const { POST: postOpen } = await loadAnalyticsOpen();
+    // route module was reset; re-apply env already set in beforeEach
+    const open = await postOpen(jsonRequest(
+      'https://palpal.example/api/analytics/open',
+      { podcast_id: 'pal', episode_id: null, chunk_id: null, source_site: 'youtube' },
+      { 'cf-connecting-ip': '203.0.113.8' },
+    ));
+    expect(open.status).toBe(204);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [openUrl, openInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(openUrl).toBe('http://conductor.test/analytics/open');
+    expect(JSON.parse(String(openInit.body))).toMatchObject({ podcast_id: 'pal', source_site: 'youtube' });
+    expect((openInit.headers as Record<string, string>).Authorization).toBe('Bearer admin-secret');
+  });
+
+  it('open route drops GPC and invalid payloads', async () => {
+    const { POST } = await loadAnalyticsOpen();
+    const body = { podcast_id: 'pal', episode_id: null, chunk_id: null, source_site: null };
+    const gpc = await POST(jsonRequest('https://palpal.example/api/analytics/open', body, { 'sec-gpc': '1' }));
+    const invalid = await POST(jsonRequest('https://palpal.example/api/analytics/open', { podcast_id: '' }));
+    expect(gpc.status).toBe(204);
+    expect(invalid.status).toBe(204);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('admin API proxy route', () => {
+  it('requires a valid session and rejects path traversal', async () => {
+    const { GET } = await loadAdminProxy();
+    const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
+    const req = new NextRequest('https://palpal.example/api/admin/overview');
+
+    const unauth = await GET(req, ctx(['overview']));
+    expect(unauth.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    authState.cookie = await makeAdminToken();
+    const traversal = await GET(req, ctx(['..', 'search']));
+    expect(traversal.status).toBe(400);
+    const slash = await GET(req, ctx(['jobs', 'a/b']));
+    expect(slash.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards authenticated GET/POST with upstream headers and no-store caching', async () => {
+    const { GET, POST } = await loadAdminProxy();
+    authState.cookie = await makeAdminToken();
+    const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
+
+    fetchMock.mockResolvedValueOnce(new Response('{"ok":true}', {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Disposition': 'attachment; filename="export.csv"',
+      },
+    }));
+    const get = await GET(
+      new NextRequest('https://palpal.example/api/admin/overview?x=1'),
+      ctx(['overview']),
+    );
+    expect(get.status).toBe(200);
+    expect(await get.text()).toBe('{"ok":true}');
+    expect(get.headers.get('content-disposition')).toBe('attachment; filename="export.csv"');
+    expect(get.headers.get('cache-control')).toBe('private, no-store');
+    const [getUrl, getInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(getUrl).toBe('http://conductor.test/admin/overview?x=1');
+    expect(getInit.method).toBe('GET');
+    expect((getInit.headers as Record<string, string>).Authorization).toBe('Bearer admin-secret');
+    expect(getInit.cache).toBe('no-store');
+
+    fetchMock.mockResolvedValueOnce(new Response('{"status":"reordered"}', {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    const post = await POST(
+      new NextRequest('https://palpal.example/api/admin/podcasts/order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: ['a', 'b'] }),
+      }),
+      ctx(['podcasts', 'order']),
+    );
+    expect(post.status).toBe(200);
+    const [postUrl, postInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(postUrl).toBe('http://conductor.test/admin/podcasts/order');
+    expect(postInit.method).toBe('POST');
+    expect(postInit.body).toBe(JSON.stringify({ ids: ['a', 'b'] }));
+  });
+
+  it('admin stream rejects unauthenticated requests and reports upstream failures', async () => {
+    const { GET } = await import('./admin/stream/route');
+    const unauthorized = await GET(new NextRequest('https://palpal.example/api/admin/stream'));
+    expect(unauthorized.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    authState.cookie = await makeAdminToken();
+    fetchMock.mockResolvedValueOnce(new Response('down', { status: 503 }));
+    const failed = await GET(new NextRequest('https://palpal.example/api/admin/stream'));
+    expect(failed.status).toBe(503);
+    expect(await failed.text()).toBe('event stream unavailable');
+  });
+});
+
+describe('worker API proxy route', () => {
+  it('requires the worker key and allowlisted paths', async () => {
+    const { GET, POST } = await loadWorkerProxy();
+    const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
+
+    const badKey = await GET(
+      new NextRequest('https://palpal.example/api/worker/jobs/next', { headers: { 'X-API-Key': 'wrong' } }),
+      ctx(['jobs', 'next']),
+    );
+    expect(badKey.status).toBe(401);
+
+    const missingKey = await GET(
+      new NextRequest('https://palpal.example/api/worker/jobs/next'),
+      ctx(['jobs', 'next']),
+    );
+    expect(missingKey.status).toBe(401);
+
+    const badPath = await POST(
+      new NextRequest('https://palpal.example/api/worker/jobs/not-a-uuid/complete', {
+        method: 'POST',
+        headers: { 'X-API-Key': 'worker-secret' },
+        body: '{}',
+      }),
+      ctx(['jobs', 'not-a-uuid', 'complete']),
+    );
+    expect(badPath.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards allowed GET and POST worker requests', async () => {
+    const { GET, POST } = await loadWorkerProxy();
+    const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
+
+    fetchMock.mockResolvedValueOnce(new Response('{"id":"job-1"}', {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    const next = await GET(
+      new NextRequest('https://palpal.example/api/worker/jobs/next?x=1', {
+        headers: { 'X-API-Key': 'worker-secret', 'X-Worker-ID': 'worker-1' },
+      }),
+      ctx(['jobs', 'next']),
+    );
+    expect(next.status).toBe(200);
+    expect(await next.json()).toEqual({ id: 'job-1' });
+    const [nextUrl, nextInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(nextUrl).toBe('http://conductor.test/worker/jobs/next?x=1');
+    expect((nextInit.headers as Record<string, string>)['X-API-Key']).toBe('worker-secret');
+    expect((nextInit.headers as Record<string, string>)['X-Worker-ID']).toBe('worker-1');
+
+    const uuid = '00000000-0000-0000-0000-000000000001';
+    fetchMock.mockResolvedValueOnce(new Response('{"status":"ok"}', {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    const progress = await POST(
+      new NextRequest(`https://palpal.example/api/worker/jobs/${uuid}/progress`, {
+        method: 'POST',
+        headers: {
+          'X-API-Key': 'worker-secret',
+          'X-Worker-ID': 'worker-1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ stage: 'downloading', percent: 25 }),
+      }),
+      ctx(['jobs', uuid, 'progress']),
+    );
+    expect(progress.status).toBe(200);
+    const [progressUrl, progressInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(progressUrl).toBe(`http://conductor.test/worker/jobs/${uuid}/progress`);
+    expect(progressInit.method).toBe('POST');
+    expect(new TextDecoder().decode(progressInit.body as ArrayBuffer)).toBe(
+      JSON.stringify({ stage: 'downloading', percent: 25 }),
+    );
+  });
+
+  it('rejects invalid podcast image ids before contacting conductor', async () => {
+    const { GET } = await import('./podcast-image/[id]/route');
+    const req = new NextRequest('https://palpal.example/api/podcast-image/..');
+    const res = await GET(req, { params: Promise.resolve({ id: '..' }) });
+    expect(res.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

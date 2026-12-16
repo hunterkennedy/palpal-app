@@ -1,0 +1,313 @@
+import json
+from datetime import date, datetime, timezone
+
+import pytest
+
+import caches
+import main
+from tests.fakes import FakePool
+
+
+def client():
+    import httpx
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app),
+        base_url="http://test",
+    )
+
+
+def chunk_row(**overrides):
+    row = {
+        "id": "chunk-1",
+        "episode_id": "episode-1",
+        "chunk_index": 2,
+        "text": "hello world",
+        "start_time": 10.0,
+        "end_time": 20.0,
+        "duration": 10.0,
+        "start_formatted": "00:10",
+        "start_minutes": 0.166,
+        "word_count": 2,
+        "podcast_id": "pal",
+        "podcast_name": "Podcast About List",
+        "source_name": "PALYoutubePlaylist",
+        "site": "youtube",
+        "episode_title": "Episode 1",
+        "video_id": "vid123",
+        "publication_date": date(2026, 1, 2),
+        "rank": 0.5,
+        "text_highlighted": "<mark>hello</mark> world",
+        "title_highlighted": None,
+    }
+    row.update(overrides)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_search_success_passes_filters_and_returns_results(monkeypatch):
+    seen = {}
+
+    async def fake_correct(pool, q):
+        return None
+
+    async def fake_get_int(key, default=0):
+        return 50
+
+    monkeypatch.setattr(main, "correct_query", fake_correct)
+    monkeypatch.setattr(main.pipeline_settings, "get_int", fake_get_int)
+    pool = FakePool(
+        fetch_results=[[chunk_row()]],
+        fetchrow_results=[{"count": 1}],
+    )
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+
+    original_fetch = pool.fetch
+    async def capture_fetch(sql, *args):
+        seen["args"] = args
+        return await original_fetch(sql, *args)
+    monkeypatch.setattr(pool, "fetch", capture_fetch)
+
+    async with client() as c:
+        res = await c.get(
+            "/search",
+            params={
+                "q": "hello",
+                "podcast_id": "pal",
+                "page": 2,
+                "page_size": 5,
+                "date_from": "2026-01-01",
+                "date_to": "2026-12-31",
+            },
+        )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total"] == 1
+    assert data["page"] == 2
+    assert data["page_size"] == 5
+    assert data["results"][0]["id"] == "chunk-1"
+    assert data["results"][0]["text_highlighted"].startswith("<mark>")
+    assert data["corrected_query"] is None
+    # search_q, podcast_id, page_size, offset, date_from, date_to
+    assert seen["args"][0] == "hello"
+    assert seen["args"][1] == "pal"
+    assert seen["args"][2] == 5
+    assert seen["args"][3] == 5
+    assert seen["args"][4] == date(2026, 1, 1)
+    assert seen["args"][5] == date(2026, 12, 31)
+
+
+@pytest.mark.asyncio
+async def test_search_uses_corrected_query_when_available(monkeypatch):
+    async def fake_correct(pool, q):
+        return "hello world"
+
+    async def fake_get_int(key, default=0):
+        return 50
+
+    monkeypatch.setattr(main, "correct_query", fake_correct)
+    monkeypatch.setattr(main.pipeline_settings, "get_int", fake_get_int)
+    pool = FakePool(fetch_results=[[]], fetchrow_results=[{"count": 0}])
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    async with client() as c:
+        res = await c.get("/search?q=helo")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["corrected_query"] == "hello world"
+    assert body["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_chunks_returns_context_window_and_flags(monkeypatch):
+    rows = [
+        chunk_row(chunk_index=1, id="c1", max_index=5),
+        chunk_row(chunk_index=2, id="c2", max_index=5),
+        chunk_row(chunk_index=3, id="c3", max_index=5),
+    ]
+    pool = FakePool(fetch_results=[rows])
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    async with client() as c:
+        res = await c.get("/chunks?chunk_id=chunk-2&radius=1")
+    assert res.status_code == 200
+    body = res.json()
+    assert [c["id"] for c in body["chunks"]] == ["c1", "c2", "c3"]
+    assert body["has_more_before"] is True
+    assert body["has_more_after"] is True
+    assert pool.fetch_calls[0][1] == ("chunk-2", 1)
+
+
+@pytest.mark.asyncio
+async def test_chunks_returns_404_when_not_found(monkeypatch):
+    monkeypatch.setattr(main.db, "get_pool", lambda: FakePool(fetch_results=[[]]))
+    async with client() as c:
+        res = await c.get("/chunks?chunk_id=missing&radius=2")
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_podcasts_lists_and_caches_public_config(monkeypatch):
+    caches.bust_podcasts_cache()
+    rows = [{
+        "id": "pal",
+        "display_name": "Podcast About List",
+        "image": "https://img.example/icon.jpg",
+        "has_icon": True,
+        "social_sections": [{"title": "Links", "links": []}],
+        "display_order": 1,
+    }]
+    pool = FakePool(fetch_results=[rows])
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    try:
+        async with client() as c:
+            first = await c.get("/podcasts")
+            second = await c.get("/podcasts")
+        assert first.status_code == 200
+        assert first.json()[0]["id"] == "pal"
+        assert first.json()[0]["has_icon"] is True
+        assert second.status_code == 200
+        assert len(pool.fetch_calls) == 1  # second served from cache
+    finally:
+        caches.bust_podcasts_cache()
+
+
+@pytest.mark.asyncio
+async def test_podcast_image_serves_safe_types_and_rejects_unsafe(monkeypatch):
+    png = b"\x89PNG\r\n\x1a\nfake"
+    pool = FakePool(fetchrow_results=[
+        {"icon": png, "icon_content_type": "image/png; charset=binary"},
+        {"icon": b"<svg>", "icon_content_type": "image/svg+xml"},
+        None,
+    ])
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    async with client() as c:
+        ok = await c.get("/podcasts/pal/image")
+        svg = await c.get("/podcasts/pal/image")
+        missing = await c.get("/podcasts/pal/image")
+    assert ok.status_code == 200
+    assert ok.content == png
+    assert ok.headers["content-type"].startswith("image/png")
+    assert ok.headers["x-content-type-options"] == "nosniff"
+    assert svg.status_code == 404
+    assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_episode_exists_check(monkeypatch):
+    pool = FakePool(fetchrow_results=[{"?column?": 1}, None])
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    async with client() as c:
+        found = await c.get("/episodes/check", params={"video_id": "vid1"})
+        missing = await c.get("/episodes/check", params={"video_id": "vid2"})
+    assert found.json() == {"exists": True}
+    assert missing.json() == {"exists": False}
+
+
+@pytest.mark.asyncio
+async def test_search_placeholders_get_and_admin_update(monkeypatch):
+    monkeypatch.setenv("CONDUCTOR_ADMIN_KEY", "admin-secret")
+    main._placeholders_cache = None
+    pool = FakePool(
+        fetchrow_results=[{"value": json.dumps(["first", "second"])}],
+        execute_result="INSERT 0 1",
+    )
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    try:
+        async with client() as c:
+            get_res = await c.get("/search-placeholders")
+            put_res = await c.put(
+                "/admin/search-placeholders",
+                json=["new one", " ", "new two"],
+                headers={"Authorization": "Bearer admin-secret"},
+            )
+            cached = await c.get("/search-placeholders")
+        assert get_res.json() == ["first", "second"]
+        assert put_res.json() == ["new one", "new two"]
+        assert cached.json() == ["new one", "new two"]
+        assert len(pool.execute_calls) == 1
+        assert pool.execute_calls[0][1][0] == json.dumps(["new one", "new two"])
+    finally:
+        main._placeholders_cache = None
+
+
+@pytest.mark.asyncio
+async def test_whats_new_list_create_and_delete(monkeypatch):
+    monkeypatch.setenv("CONDUCTOR_ADMIN_KEY", "admin-secret")
+    now = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    rows = [{"id": 1, "content": "hello", "posted_at": now}]
+    pool = FakePool(
+        fetch_results=[rows],
+        execute_result="INSERT 0 1",
+    )
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    async with client() as c:
+        listed = await c.get("/whats-new")
+        created = await c.post(
+            "/admin/whats-new",
+            json={"content": "new entry"},
+            headers={"Authorization": "Bearer admin-secret"},
+        )
+    assert listed.status_code == 200
+    assert listed.json()[0]["content"] == "hello"
+    assert listed.json()[0]["posted_at"].startswith("2026-01-02T03:04:05")
+    assert created.status_code == 200
+    assert pool.execute_calls[0][1] == ("new entry",)
+
+    missing_pool = FakePool(execute_result="DELETE 0")
+    monkeypatch.setattr(main.db, "get_pool", lambda: missing_pool)
+    async with client() as c:
+        missing = await c.delete(
+            "/admin/whats-new/99",
+            headers={"Authorization": "Bearer admin-secret"},
+        )
+    assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_analytics_search_and_open_ingestion(monkeypatch):
+    monkeypatch.setenv("CONDUCTOR_ADMIN_KEY", "admin-secret")
+    captured = []
+
+    async def fake_record_search(**kwargs):
+        captured.append(("search", kwargs))
+        return True
+
+    async def fake_record_open(**kwargs):
+        captured.append(("open", kwargs))
+        return True
+
+    monkeypatch.setattr(main.analytics, "record_search", fake_record_search)
+    monkeypatch.setattr(main.analytics, "record_open", fake_record_open)
+    headers = {
+        "Authorization": "Bearer admin-secret",
+        "X-Forwarded-For": "1.2.3.4, 203.0.113.9",
+    }
+    async with client() as c:
+        search_res = await c.post(
+            "/analytics/search",
+            json={
+                "query": "hello",
+                "result_count": 3,
+                "podcast_filter": "pal",
+                "top_podcast_ids": ["pal"],
+                "corrected": True,
+            },
+            headers=headers,
+        )
+        open_res = await c.post(
+            "/analytics/open",
+            json={
+                "podcast_id": "pal",
+                "episode_id": "00000000-0000-0000-0000-000000000001",
+                "chunk_id": "00000000-0000-0000-0000-000000000002",
+                "source_site": "youtube",
+            },
+            headers=headers,
+        )
+    assert search_res.status_code == 204
+    assert open_res.status_code == 204
+    assert captured[0][0] == "search"
+    assert captured[0][1]["query"] == "hello"
+    assert captured[0][1]["result_count"] == 3
+    assert captured[0][1]["client_ip"] == "203.0.113.9"
+    assert captured[1][0] == "open"
+    assert captured[1][1]["podcast_id"] == "pal"
+    assert str(captured[1][1]["chunk_id"]) == "00000000-0000-0000-0000-000000000002"

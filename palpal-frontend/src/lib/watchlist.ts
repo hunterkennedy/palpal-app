@@ -43,6 +43,7 @@ export function getWatchedVideoIds(): Set<string> {
 
 export function clearWatched(): void {
   if (typeof window === 'undefined') return;
+  _memCache = null;
   try {
     localStorage.removeItem(WATCHED_KEY);
   } catch {

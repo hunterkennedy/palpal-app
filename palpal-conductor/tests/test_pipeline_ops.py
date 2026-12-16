@@ -1,0 +1,406 @@
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+import analytics
+import caches
+import pipeline
+import source_rebind
+import worker_status
+from activities import b2
+from activities.discovery import apply_discovery_results
+from activities.process import chunk_segments, format_timestamp, process_transcript
+from source_rebind import (
+    SourceRebindError,
+    _classify,
+    _iso_date,
+    apply_source_rebind,
+    build_reconcile_plan,
+    canonical_id_candidates,
+    normalize_title,
+)
+from tests.fakes import ConnectionPool, FakeConn, FakePool
+
+
+class PoolWithConn(FakePool):
+    def __init__(self, conn, **kwargs):
+        super().__init__(**kwargs)
+        self.conn = conn
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self.conn
+
+
+def test_chunk_segments_with_words_and_fallback():
+    segments = [
+        {"start": 0.0, "end": 3.0, "words": [
+            {"word": "a", "start": 0.0, "end": 1.0},
+            {"word": "b", "start": 1.0, "end": 2.0},
+            {"word": "c", "start": 2.0, "end": 3.0},
+        ]},
+    ]
+    chunks = chunk_segments(segments, target_words=2)
+    assert len(chunks) == 2
+    assert [w["word"] for w in chunks[0]] == ["a", "b"]
+    assert [w["word"] for w in chunks[1]] == ["c"]
+
+    fallback = chunk_segments([{"start": 10.0, "end": 14.0, "text": "one two three four"}], target_words=2)
+    assert len(fallback) == 2
+    assert [w["word"] for w in fallback[0]] == ["one", "two"]
+    assert fallback[0][0]["start"] == 10.0
+    assert fallback[0][1]["start"] == 11.0
+    assert chunk_segments([], 2) == []
+    assert format_timestamp(0) == "00:00"
+    assert format_timestamp(65.9) == "01:05"
+
+
+@pytest.mark.asyncio
+async def test_process_transcript_inserts_chunks(monkeypatch):
+    async def noop_upload(*args, **kwargs):
+        return None
+
+    async def noop_refresh():
+        return None
+
+    monkeypatch.setattr("activities.process.upload_transcript", noop_upload)
+    monkeypatch.setattr("activities.process.refresh_word_frequencies", noop_refresh)
+    conn = FakeConn()
+    pool = PoolWithConn(
+        conn,
+        fetchrow_results=[{
+            "video_id": "vid1",
+            "episode_title": "Ep",
+            "publication_date": date(2026, 1, 1),
+            "source_name": "SRC",
+            "site": "youtube",
+            "podcast_id": "pal",
+            "podcast_name": "PAL",
+        }],
+    )
+    monkeypatch.setattr("activities.process.db.get_pool", lambda: pool)
+    transcript = {"segments": [{"start": 0, "end": 2, "text": "hello world"}]}
+
+    await process_transcript("ep-1", transcript, target_words=2)
+
+    deletes = [sql for sql, _ in conn.execute_calls if sql.strip().startswith("DELETE")]
+    inserts = [(sql, args) for sql, args in conn.execute_calls if "INSERT INTO transcript_chunks" in sql]
+    assert len(deletes) == 1
+    assert len(inserts) == 1
+    args = inserts[0][1]
+    assert args[0] == "ep-1"
+    assert args[2] == "hello world"
+    assert args[14] == "vid1"
+
+
+def test_b2_disabled_and_key_helpers(monkeypatch):
+    monkeypatch.setenv("B2_DISABLED", "true")
+    assert b2._enabled() is False
+    assert b2._key("ep-1") == "transcripts/ep-1.json"
+
+    monkeypatch.delenv("B2_DISABLED", raising=False)
+    for var in b2._REQUIRED_VARS:
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(RuntimeError):
+        b2._enabled()
+
+
+def test_source_rebind_pure_helpers():
+    assert normalize_title(" Hello, WORLD & Friends! ") == "hello world and friends"
+    assert "12345" in canonical_id_candidates("https://www.patreon.com/posts/slug-12345")
+    assert "dQw4w9WgXcQ" in canonical_id_candidates("https://youtu.be/dQw4w9WgXcQ")
+    assert canonical_id_candidates("plain-id") == {"plain-id"}
+    assert canonical_id_candidates(None) == set()
+    assert _iso_date(datetime(2026, 1, 2, 3)) == "2026-01-02"
+    assert _iso_date(date(2026, 1, 2)) == "2026-01-02"
+    assert _iso_date("2026-01-02T00:00:00") == "2026-01-02"
+
+    assert _classify({"video_id": "", "title": "x", "duration": 100}, [], 60) == "invalid"
+    assert _classify({"video_id": "v", "title": "", "duration": 100}, [], 60) == "unavailable"
+    assert _classify({"video_id": "v", "title": "[Private video]", "duration": 100}, [], 60) == "unavailable"
+    assert _classify({"video_id": "v", "title": "Trailer", "duration": 100}, ["trailer"], 60) == "title_excluded"
+    assert _classify({"video_id": "v", "title": "Short", "duration": 10}, [], 60) == "too_short"
+    assert _classify({"video_id": "v", "title": "Good", "duration": 60}, [], 60) == "eligible"
+
+
+@pytest.mark.asyncio
+async def test_build_reconcile_plan_matches_rebinds_orphans_and_adds(monkeypatch):
+    async def fake_get_int(key, default=0):
+        return 60
+
+    monkeypatch.setattr(source_rebind.settings, "get_int", fake_get_int)
+    existing = [
+        {"id": "ep-1", "video_id": "12345", "title": "Ep One", "publication_date": "2026-01-01",
+         "duration_seconds": None, "status": "failed", "blacklisted": False},
+        {"id": "ep-2", "video_id": "gone", "title": "Gone Episode", "publication_date": "2025-12-01",
+         "duration_seconds": 100, "status": "processed", "blacklisted": False},
+    ]
+    pool = FakePool(fetch_results=[existing])
+    monkeypatch.setattr(source_rebind.db, "get_pool", lambda: pool)
+    source = {"id": "src-1", "podcast_id": "pal", "name": "RSS", "site": "rss",
+              "url": "https://old.example/feed", "enabled": True, "filters": {}}
+    entries = [
+        {"video_id": "https://www.patreon.com/posts/slug-12345", "title": "Ep One",
+         "pub_date": "2026-01-01", "duration": 120},
+        {"video_id": "new-vid", "title": "Brand New", "pub_date": "2026-02-01", "duration": 100},
+        {"video_id": "trailer-vid", "title": "Trailer", "pub_date": "2026-02-02", "duration": 100},
+        {"video_id": "short-vid", "title": "Short", "pub_date": "2026-02-03", "duration": 10},
+        {"video_id": "private-vid", "title": "", "pub_date": None, "duration": None},
+    ]
+    plan = await build_reconcile_plan(
+        source, entries,
+        current_site="rss", current_url="https://old.example/feed",
+        candidate_site="rss", candidate_url="https://new.example/feed",
+        candidate_name="New RSS", candidate_enabled=True,
+        candidate_filters={"title_exclude": ["trailer"]},
+    )
+    assert plan["kind"] == "source_rebind"
+    assert plan["entry_count"] == 5
+    assert plan["matched"] == 1
+    assert plan["matched_canonical"] == 1
+    assert plan["metadata"]["video_id_rebound"] == 1
+    assert plan["metadata"]["failed_retried"] == 1
+    assert plan["metadata"]["duration_filled"] == 1
+    assert plan["would_add"] == 1
+    assert plan["would_orphan"] == 1
+    assert plan["too_short"] == 1
+    assert plan["title_excluded"] == 1
+    assert plan["unavailable"] == 1
+    assert plan["matches"][0]["episode_id"] == "ep-1"
+    assert plan["sample_adds"][0]["video_id"] == "new-vid"
+
+
+@pytest.mark.asyncio
+async def test_apply_source_rebind_validates_preview(monkeypatch):
+    async def run(fetchrow_results):
+        conn = FakeConn(fetchrow_results=fetchrow_results)
+        monkeypatch.setattr(source_rebind.db, "get_pool", lambda: ConnectionPool(conn))
+        with pytest.raises(SourceRebindError) as exc:
+            await apply_source_rebind("src-1", "job-1")
+        return str(exc.value)
+
+    assert "Preview job not found" in await run([None])
+    assert "not a completed discovery job" in await run([{
+        "kind": "process", "status": "completed", "payload": {}, "result": {},
+    }])
+    assert "not a source-rebind preview" in await run([{
+        "kind": "discover", "status": "completed", "payload": {}, "result": {},
+    }])
+    assert "already been applied" in await run([{
+        "kind": "discover", "status": "completed",
+        "payload": {"reconcile": True, "dry_run": True},
+        "result": {"kind": "source_rebind", "source_id": "src-1", "applied_at": "x"},
+    }])
+
+
+@pytest.mark.asyncio
+async def test_apply_discovery_results_filters_blacklists_and_orphans(monkeypatch):
+    async def fake_get_int(key, default=0):
+        return 60
+
+    monkeypatch.setattr("activities.discovery.settings.get_int", fake_get_int)
+    monkeypatch.setattr(caches, "bust_episodes_cache", lambda: None)
+    conn = FakeConn(
+        fetchrow_results=[{"id": "ep-new"}, {"id": "ep-short"}],
+        execute_result="UPDATE 1",
+    )
+    entries = [
+        {"video_id": "v1", "title": "Good", "pub_date": "2026-01-02", "duration": 100},
+        {"video_id": "v2", "title": "A Trailer", "pub_date": "2026-01-03", "duration": 100},
+        {"video_id": "", "title": "No id"},
+        {"video_id": "v3", "title": "[Private video]", "duration": 100},
+        {"video_id": "v4", "title": "Short", "duration": 10},
+    ]
+    new_episodes, reactivated = await apply_discovery_results(
+        "src-1", {"title_exclude": ["trailer"]}, entries, conn=conn,
+    )
+    assert new_episodes == [{"episode_id": "ep-new", "video_id": "v1"}]
+    assert reactivated == 1
+    inserted_titles = [args[2] for sql, args in conn.fetchrow_calls if "INSERT INTO episodes" in sql]
+    assert inserted_titles == ["Good", "Short"]
+    assert len(conn.execute_calls) == 3  # retro-blacklist, orphan, reactivate
+
+
+def test_reschedule_discovery_validation_and_scheduler(monkeypatch):
+    trigger = pipeline._discovery_trigger("0 */6 * * *")
+    assert trigger is not None
+    with pytest.raises(Exception):
+        pipeline._discovery_trigger("not a cron")
+
+    calls = []
+    class FakeScheduler:
+        def get_job(self, job_id):
+            return object() if job_id == "discovery" else None
+        def reschedule_job(self, job_id, trigger):
+            calls.append(("reschedule", job_id))
+        def add_job(self, func, trigger, id):
+            calls.append(("add", id))
+
+    monkeypatch.setattr(pipeline, "_scheduler", FakeScheduler())
+    import asyncio
+    applied = asyncio.run(pipeline.reschedule_discovery("invalid"))
+    assert applied == pipeline.DEFAULT_DISCOVERY_CRON
+    assert calls[-1] == ("reschedule", "discovery")
+    calls.clear()
+    applied = asyncio.run(pipeline.reschedule_discovery("0 */2 * * *"))
+    assert applied == "0 */2 * * *"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_job_enqueue_and_cancel_helpers(monkeypatch):
+    async def fake_get_int(key, default=0):
+        return 0
+
+    monkeypatch.setattr(pipeline.settings, "get_int", fake_get_int)
+    monkeypatch.setattr(caches, "bust_episodes_cache", lambda: None)
+
+    pool = FakePool(
+        fetch_results=[[{"episode_id": "ep-1", "video_id": "v1", "site": "youtube", "source_url": "https://youtube.com/watch?v=v1"}]],
+        fetchrow_results=[{"id": "job-1"}],
+        execute_result="UPDATE 1",
+    )
+    monkeypatch.setattr(pipeline.db, "get_pool", lambda: pool)
+
+    queued = await pipeline.queue_episodes_for_processing(["ep-1"])
+    assert queued == 1
+    assert any("INSERT INTO jobs" in sql for sql, _ in pool.fetchrow_calls)
+    assert any("status='downloading'" in sql for sql, _ in pool.execute_calls)
+
+    await pipeline.cancel_process_job("ep-1", "reason")
+    await pipeline.cancel_jobs_for_source("src-1", "reason")
+    await pipeline.cancel_jobs_for_podcast("pal", "reason")
+    assert any("source_id" in args or "src-1" in args for sql, args in pool.execute_calls)
+    assert pool.execute_calls[-1][1] == ("reason", "pal")
+
+
+@pytest.mark.asyncio
+async def test_worker_status_heartbeat_state_and_online(monkeypatch):
+    pool = FakePool(fetch_results=[[
+        {"worker_id": "w-fresh", "last_seen_at": datetime.now(timezone.utc), "state": "polling",
+         "stage": None, "job_id": None, "detail": None, "progress": {}, "health": {}},
+        {"worker_id": "w-old", "last_seen_at": datetime.now(timezone.utc) - timedelta(hours=1),
+         "state": "offline", "stage": None, "job_id": None, "detail": None,
+         "progress": {}, "health": {}},
+    ]])
+    monkeypatch.setattr(worker_status.db, "get_pool", lambda: pool)
+    await worker_status.record_heartbeat("w1")
+    await worker_status.record_state("w1", state="working", detail="x" * 2500, progress={"p": 1}, health={"ok": True})
+    assert len(pool.execute_calls) == 2
+    assert len(pool.execute_calls[1][1][4]) == 2000
+    status = await worker_status.get_worker_status()
+    assert status["connected"] is True
+    assert status["workers"][0]["worker_id"] == "w-fresh"
+    assert status["workers"][0]["online"] is True
+    assert status["workers"][1]["online"] is False
+
+
+@pytest.mark.asyncio
+async def test_analytics_record_search_and_open(monkeypatch):
+    monkeypatch.setattr(analytics, "reset_memory", analytics.reset_memory)
+    analytics.reset_memory()
+
+    async def fake_get(key, default=True):
+        return True
+
+    monkeypatch.setattr(analytics.pipeline_settings, "get", fake_get)
+    conn = FakeConn(execute_result="INSERT 0 1")
+    monkeypatch.setattr(analytics.db, "get_pool", lambda: ConnectionPool(conn))
+
+    ok = await analytics.record_search(
+        query="  Hello   WORLD ",
+        result_count=0,
+        podcast_filter="pal",
+        top_podcast_ids=["pal", "pal", "joe-box"],
+        corrected=True,
+        client_ip="203.0.113.9",
+    )
+    assert ok is True
+    sqls = [sql for sql, _ in conn.execute_calls]
+    assert any("analytics_search_daily" in sql for sql in sqls)
+    assert any("analytics_query_daily" in sql for sql in sqls)
+    assert any("analytics_podcast_daily" in sql for sql in sqls)
+    query_args = [args for sql, args in conn.execute_calls if "analytics_query_daily" in sql][0]
+    assert query_args[1] == "hello world"
+
+    conn.execute_calls.clear()
+    ok_open = await analytics.record_open(
+        podcast_id="pal",
+        episode_id=None,
+        chunk_id=None,
+        source_site="youtube",
+    )
+    assert ok_open is True
+    sqls = [sql for sql, _ in conn.execute_calls]
+    assert len(sqls) == 2
+    assert all("analytics_search_daily" in s or "analytics_podcast_daily" in s for s in sqls)
+
+    # PII-like queries are counted but not persisted as query text.
+    conn.execute_calls.clear()
+    await analytics.record_search(
+        query="email person@example.com", result_count=1, podcast_filter=None,
+        top_podcast_ids=[], corrected=False, client_ip=None,
+    )
+    assert not any("analytics_query_daily" in sql for sql, _ in conn.execute_calls)
+
+
+@pytest.mark.asyncio
+async def test_analytics_purge_dashboard_and_disable(monkeypatch):
+    async def fake_get(key, default=True):
+        return False
+
+    monkeypatch.setattr(analytics.pipeline_settings, "get", fake_get)
+    assert await analytics.record_open(podcast_id="pal") is False
+    assert await analytics.record_search(
+        query="x", result_count=0, podcast_filter=None, top_podcast_ids=[],
+        corrected=False, client_ip=None,
+    ) is False
+
+    async def fake_get_int(key, default=0):
+        return {"analytics_query_retention_days": 180, "analytics_aggregate_retention_days": 730}.get(key, default)
+
+    monkeypatch.setattr(analytics.pipeline_settings, "get_int", fake_get_int)
+    pool = FakePool(execute_result="DELETE 2")
+    monkeypatch.setattr(analytics.db, "get_pool", lambda: pool)
+    purged = await analytics.purge_old_analytics()
+    assert purged == {
+        "analytics_query_daily": 2,
+        "analytics_search_daily": 2,
+        "analytics_podcast_daily": 2,
+        "analytics_clip_daily": 2,
+    }
+    monkeypatch.setattr(analytics, "reset_memory", lambda: None)
+    all_deleted = await analytics.purge_all()
+    assert all_deleted == {
+        "analytics_search_daily": 2,
+        "analytics_query_daily": 2,
+        "analytics_podcast_daily": 2,
+        "analytics_clip_daily": 2,
+    }
+
+    today = analytics.today()
+    daily_rows = [{
+        "day": today, "searches": 2, "unique_searchers": 1, "zero_result_searches": 1,
+        "corrected_searches": 0, "opens": 1,
+    }]
+    query_rows = [{"query": "hello", "searches": 2, "zero_result_searches": 1}]
+    zero_rows = [{"query": "nope", "searches": 1, "zero_result_searches": 1}]
+    podcast_rows = [{
+        "podcast_id": "pal", "display_name": "PAL", "enabled": True,
+        "impressions": 25, "filtered_searches": 1, "opens": 0, "last_open": None,
+    }]
+    clip_rows = [{
+        "chunk_id": "c1", "episode_id": "e1", "podcast_id": "pal", "podcast_name": "PAL",
+        "episode_title": "Ep", "start_formatted": "00:01", "text": "hello", "source_site": "youtube",
+        "opens": 1, "last_opened": today,
+    }]
+    dash_pool = FakePool(fetch_results=[daily_rows, query_rows, zero_rows, podcast_rows, clip_rows])
+    monkeypatch.setattr(analytics.db, "get_pool", lambda: dash_pool)
+    data = await analytics.dashboard(days=7, min_query_count=1, limit=10)
+    assert data["totals"]["searches"] == 2
+    assert data["totals"]["zero_result_rate"] == 0.5
+    assert data["top_queries"][0]["query"] == "hello"
+    assert data["top_queries"][0]["zero_result_rate"] == 0.5
+    assert data["review_candidates"][0]["podcast_id"] == "pal"
+    assert data["top_clips"][0]["chunk_id"] == "c1"
+    assert data["retention"] == {"query_days": 180, "aggregate_days": 730}
