@@ -2,6 +2,7 @@ name: Security checks
 
 on:
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: '17 11 * * 1' # weekly, Monday 11:17 UTC / ~03:17 Pacific
