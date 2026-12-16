@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { searchChunks } from '@/lib/conductor';
 import { searchSchema, checkRateLimit, sanitizeInput, getClientIp } from '@/lib/validation';
+import { buildCorsHeaders } from '@/lib/cors';
 import { z } from 'zod';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -92,6 +93,7 @@ export async function GET(request: NextRequest) {
         headers: {
           'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=86400',
           'Content-Type': 'application/json',
+          ...buildCorsHeaders(request.headers.get('origin'), 'GET, OPTIONS', 'Content-Type, X-Requested-With'),
         },
       }
     );
@@ -117,25 +119,12 @@ export async function GET(request: NextRequest) {
 
 export async function OPTIONS(request: NextRequest) {
   const origin = request.headers.get('origin');
+  const headers = buildCorsHeaders(origin, 'GET, OPTIONS', 'Content-Type, X-Requested-With');
 
   // No origin header means a non-browser request — no CORS response needed
   if (!origin) {
-    return new NextResponse(null, { status: 204 });
+    return new NextResponse(null, { status: 204, headers });
   }
 
-  const allowedOrigins = process.env.NODE_ENV === 'production'
-    ? (process.env.ALLOWED_ORIGINS?.split(',').map(o => o.trim()) ?? [])
-    : ['http://localhost:3000', 'http://localhost:3001'];
-
-  const isAllowedOrigin = allowedOrigins.length === 0 || allowedOrigins.includes(origin);
-
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': isAllowedOrigin ? origin : 'null',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Requested-With',
-      'Access-Control-Max-Age': '86400',
-    },
-  });
+  return new NextResponse(null, { status: 200, headers });
 }

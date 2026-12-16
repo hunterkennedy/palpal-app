@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { verifyAdminToken } from '@/lib/auth';
 import { checkAdminRateLimit, rateLimitHeaders } from '@/lib/adminRateLimit';
 import { getClientIp } from '@/lib/validation';
+import { buildAdminUpstreamPath } from '@/lib/proxyPath';
 
 const CONDUCTOR_URL = process.env.CONDUCTOR_URL!;
 const ADMIN_KEY     = process.env.CONDUCTOR_ADMIN_KEY!;
@@ -26,8 +27,16 @@ async function proxy(request: NextRequest, path: string[]) {
     );
   }
 
+  const upstreamPath = buildAdminUpstreamPath(path);
+  if (!upstreamPath) {
+    return NextResponse.json(
+      { error: 'Invalid path' },
+      { status: 400, headers: { 'Cache-Control': 'private, no-store' } },
+    );
+  }
+
   const qs = request.nextUrl.search;
-  const upstream = `${CONDUCTOR_URL}/admin/${path.join('/')}${qs}`;
+  const upstream = `${CONDUCTOR_URL}/admin/${upstreamPath}${qs}`;
 
   const body = request.method === 'GET' || request.method === 'HEAD'
     ? undefined

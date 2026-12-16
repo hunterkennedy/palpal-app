@@ -60,7 +60,7 @@ interface WatchlistPageProps {
 
 export default function WatchlistPage({ initialEpisodes, initialPodcasts }: WatchlistPageProps) {
   const enabledPods = initialPodcasts.filter(p => p.enabled);
-  const [episodes] = useState<EpisodeInfo[]>(() => initialEpisodes.filter(e => !e.blacklisted));
+  const [episodes] = useState<EpisodeInfo[]>(initialEpisodes);
   const [podcasts] = useState<PodcastConfig[]>(enabledPods);
   const [selectedPodcastId, setSelectedPodcastId] = useState<string | null>(
     enabledPods.length > 0 ? enabledPods[0].id : null,

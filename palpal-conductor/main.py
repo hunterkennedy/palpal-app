@@ -129,6 +129,8 @@ def _forwarded_client_ip(request: Request) -> str | None:
 # Worker endpoints (pull-based transcription)                                 #
 # --------------------------------------------------------------------------- #
 
+MAX_WORKER_COMPLETE_BYTES = 64 * 1024 * 1024  # transcript JSON result cap
+
 @app.get("/worker/jobs/next", tags=["worker"])
 async def worker_next_job(
     _key: str = Depends(verify_worker_key),
@@ -217,7 +219,12 @@ async def worker_complete(
     parse it in a thread for the handler.
     """
     await worker_status.record_heartbeat(x_worker_id)
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_WORKER_COMPLETE_BYTES:
+        raise HTTPException(status_code=413, detail="Worker result payload too large")
     raw_body = await request.body()
+    if len(raw_body) > MAX_WORKER_COMPLETE_BYTES:
+        raise HTTPException(status_code=413, detail="Worker result payload too large")
     result_json = raw_body.decode("utf-8")
     pool = db.get_pool()
     row = await pool.fetchrow(
@@ -225,9 +232,10 @@ async def worker_complete(
         UPDATE jobs
         SET status = 'completed', result = $1::text::jsonb
         WHERE id = $2::uuid AND status = 'claimed'
+          AND ($3::text IS NULL OR claimed_by_worker IS NULL OR claimed_by_worker = $3)
         RETURNING kind, payload
         """,
-        result_json, job_id,
+        result_json, job_id, x_worker_id,
     )
     if not row:
         # Job was cancelled or reset (e.g. admin retry, or conductor restarted).
@@ -268,9 +276,10 @@ async def worker_fail(
         UPDATE jobs
         SET status = 'failed', error = $1, error_type = $2
         WHERE id = $3::uuid AND status = 'claimed'
+          AND ($4::text IS NULL OR claimed_by_worker IS NULL OR claimed_by_worker = $4)
         RETURNING kind, payload
         """,
-        error, error_type, job_id,
+        error, error_type, job_id, x_worker_id,
     )
     if not row:
         logger.warning(f"Stale fail for job {job_id} — job no longer claimed, ignoring")
@@ -328,9 +337,10 @@ async def worker_progress(
         UPDATE jobs
         SET progress = $1::jsonb, progress_at = now()
         WHERE id = $2::uuid AND status = 'claimed'
+          AND ($3::text IS NULL OR claimed_by_worker IS NULL OR claimed_by_worker = $3)
         RETURNING kind, episode_id::text
         """,
-        json.dumps(progress), job_id,
+        json.dumps(progress), job_id, x_worker_id,
     )
     if not row:
         return {"status": "stale"}
@@ -939,6 +949,9 @@ async def admin_undo_audit(audit_id: int):
         detail={"audit_id": audit_id, "action": action},
     )
     return {"status": "undone", "audit_id": audit_id}
+
+
+@app.post("/admin/attention/ignore", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def admin_attention_ignore(body: dict):
     """Ignore/restore an attention category globally."""
     category = str(body.get("category", "")).strip()
@@ -1496,6 +1509,24 @@ async def admin_export_jobs(
     )
 
 
+_REDACTED_URL_KEYS = {"url", "current_url", "feed_url", "source_url"}
+
+
+def _redact_job_urls(value):
+    """Never send source/feed URLs (which can embed private RSS tokens) to the browser."""
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            if key in _REDACTED_URL_KEYS and isinstance(item, str):
+                cleaned[key] = "[redacted]"
+            else:
+                cleaned[key] = _redact_job_urls(item)
+        return cleaned
+    if isinstance(value, list):
+        return [_redact_job_urls(item) for item in value]
+    return value
+
+
 @app.get("/admin/jobs/{job_id}", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def admin_job_detail(job_id: str):
     """Full details for one job, including payload and complete error text."""
@@ -1540,6 +1571,9 @@ async def admin_job_detail(job_id: str):
         job_id,
     )
     payload = _job_payload(row)
+    payload["payload"] = _redact_job_urls(payload.get("payload"))
+    if payload.get("dry_run_result") is not None:
+        payload["dry_run_result"] = _redact_job_urls(payload["dry_run_result"])
     payload["events"] = [
         {
             "id": e["id"],
@@ -2315,14 +2349,10 @@ async def _fetch_episodes() -> list[EpisodeInfo]:
             e.video_id,
             e.title,
             e.publication_date,
-            e.status,
-            e.blacklisted,
             s.podcast_id,
             p.display_name  AS podcast_name,
-            s.name          AS source_name,
             s.site,
-            e.duration_seconds,
-            e.created_at
+            e.duration_seconds
         FROM episodes e
         JOIN sources  s  ON s.id  = e.source_id
         JOIN podcasts p  ON p.id  = s.podcast_id
@@ -2342,7 +2372,7 @@ async def _fetch_episodes() -> list[EpisodeInfo]:
 
 @app.get("/episodes", tags=["episodes"], response_model=list[EpisodeInfo])
 async def list_episodes() -> list[EpisodeInfo]:
-    """All episodes with metadata and pipeline status. Cached for 5 minutes."""
+    """All public episode metadata. Cached for 5 minutes."""
     cached = caches.get_episodes()
     if cached is not None:
         return cached

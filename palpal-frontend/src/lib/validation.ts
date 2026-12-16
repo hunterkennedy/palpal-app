@@ -1,25 +1,37 @@
 import { z } from 'zod';
 
 /**
- * Extract the client IP for rate-limiting. `x-forwarded-for` is a comma-separated
- * hop chain; earlier entries are whatever the client itself sent and can be
- * spoofed freely (an attacker can rotate them per-request to dodge the rate
- * limit). Exactly one reverse proxy sits in front of this app (see
- * docker-compose.prod.yml — ports are bound to 127.0.0.1 only), and that proxy
- * appends the real connecting IP as the last hop, which the client cannot forge
- * without breaking the TCP handshake. So the last entry is the one to trust.
+ * Extract the client IP for rate-limiting.
+ *
+ * In production the app sits behind a Cloudflare Tunnel, which sets
+ * `CF-Connecting-IP` to the real client address and overwrites any value the
+ * client supplied. Prefer that header. Only fall back to forwarded-IP headers
+ * for local/development requests where Cloudflare is not in front (the
+ * production port is bound to 127.0.0.1, so only the local proxy can reach it).
+ * Values are length-limited so a hostile header cannot bloat rate-limit keys.
  */
-export function getClientIp(request: Request): string {
-  const xff = request.headers.get('x-forwarded-for');
+export function getClientIpFromHeaders(headers: Headers): string {
+  const cfIp = headers.get('cf-connecting-ip')?.trim();
+  if (cfIp && cfIp.length <= 64 && !/[\s,]/.test(cfIp)) return cfIp;
+
+  const realIp = headers.get('x-real-ip')?.trim();
+  if (realIp && realIp.length <= 64 && !/[\s,]/.test(realIp)) return realIp;
+
+  const xff = headers.get('x-forwarded-for');
   if (xff) {
     const hops = xff.split(',').map(h => h.trim()).filter(Boolean);
-    if (hops.length) return hops[hops.length - 1];
+    if (hops.length) return hops[hops.length - 1].slice(0, 64);
   }
-  return request.headers.get('x-real-ip') || 'anonymous';
+  return 'anonymous';
+}
+
+export function getClientIp(request: Request): string {
+  return getClientIpFromHeaders(request.headers);
 }
 
 export const searchSchema = z.object({
   q: z.string()
+    .min(1, 'Search query is required')
     .max(500, 'Search query too long'),
   limit: z.number()
     .int('Limit must be an integer')

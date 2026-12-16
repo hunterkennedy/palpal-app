@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getChunks } from '@/lib/conductor';
 import { checkRateLimit, getClientIp } from '@/lib/validation';
+import { buildCorsHeaders } from '@/lib/cors';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(request: NextRequest) {
   const ip = getClientIp(request);
@@ -12,11 +15,15 @@ export async function GET(request: NextRequest) {
   const chunkId = searchParams.get('chunkId');
   const radiusParam = searchParams.get('radius');
 
-  if (!chunkId) {
-    return NextResponse.json({ error: 'chunkId is required' }, { status: 400 });
+  if (!chunkId || !UUID_RE.test(chunkId)) {
+    return NextResponse.json({ error: 'A valid chunkId is required' }, { status: 400 });
   }
 
-  const radius = radiusParam ? parseInt(radiusParam) : 2;
+  const parsedRadius = radiusParam ? Number(radiusParam) : 2;
+  if (!Number.isInteger(parsedRadius)) {
+    return NextResponse.json({ error: 'radius must be an integer' }, { status: 400 });
+  }
+  const radius = Math.min(10, Math.max(0, parsedRadius));
 
   try {
     const { chunks, has_more_before, has_more_after } = await getChunks(chunkId, radius);
@@ -25,6 +32,7 @@ export async function GET(request: NextRequest) {
       {
         headers: {
           'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+          ...buildCorsHeaders(request.headers.get('origin')),
         },
       },
     );
@@ -36,19 +44,6 @@ export async function GET(request: NextRequest) {
 
 export async function OPTIONS(request: NextRequest) {
   const origin = request.headers.get('origin');
-  const allowedOrigins = process.env.NODE_ENV === 'production'
-    ? [process.env.ALLOWED_ORIGINS?.split(',') || []].flat()
-    : ['http://localhost:3000', 'http://localhost:3001'];
-
-  const isAllowedOrigin = !origin || allowedOrigins.includes(origin);
-
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': isAllowedOrigin ? (origin || '*') : 'null',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Max-Age': '86400',
-    },
-  });
+  const headers = buildCorsHeaders(origin);
+  return new NextResponse(null, { status: origin ? 200 : 204, headers });
 }

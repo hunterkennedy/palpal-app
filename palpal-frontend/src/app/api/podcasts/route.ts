@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPodcasts } from '@/lib/conductor';
+import { buildCorsHeaders } from '@/lib/cors';
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const raw = await getPodcasts();
 
@@ -28,6 +29,7 @@ export async function GET() {
       headers: {
         'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=3600',
         'Content-Type': 'application/json',
+        ...buildCorsHeaders(request.headers.get('origin'), 'GET, OPTIONS', 'Content-Type, X-Requested-With'),
       },
     });
   } catch (error) {
@@ -38,19 +40,6 @@ export async function GET() {
 
 export async function OPTIONS(request: NextRequest) {
   const origin = request.headers.get('origin');
-  const allowedOrigins = process.env.NODE_ENV === 'production'
-    ? [process.env.ALLOWED_ORIGINS?.split(',') || []].flat()
-    : ['http://localhost:3000', 'http://localhost:3001'];
-
-  const isAllowedOrigin = !origin || allowedOrigins.includes(origin);
-
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': isAllowedOrigin ? (origin || '*') : 'null',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Requested-With',
-      'Access-Control-Max-Age': '86400',
-    },
-  });
+  const headers = buildCorsHeaders(origin, 'GET, OPTIONS', 'Content-Type, X-Requested-With');
+  return new NextResponse(null, { status: origin ? 200 : 204, headers });
 }

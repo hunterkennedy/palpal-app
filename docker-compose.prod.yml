@@ -8,6 +8,8 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -34,6 +36,10 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       - PORT=${APP_PORT}
       - NODE_ENV=${NODE_ENV}
@@ -64,6 +70,10 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       - DATABASE_URL=${DATABASE_URL}
       - BLURB_API_KEY=${BLURB_API_KEY}

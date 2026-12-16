@@ -7,9 +7,12 @@ export async function GET(
 ) {
   const { id } = await params;
   const conductorUrl = process.env.CONDUCTOR_URL;
+  if (!id || id === '.' || id === '..' || id.includes('/') || id.includes('\\')) {
+    return new NextResponse(null, { status: 400 });
+  }
 
   try {
-    const response = await fetch(`${conductorUrl}/podcasts/${id}/image`, { cache: 'no-store' });
+    const response = await fetch(`${conductorUrl}/podcasts/${encodeURIComponent(id)}/image`, { cache: 'no-store' });
 
     if (!response.ok) {
       return new NextResponse(null, { status: 404 });

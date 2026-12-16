@@ -14,11 +14,8 @@ export default async function Watchlist() {
 
   const enabledPodcastIds = new Set(rawPodcasts.map(p => p.id));
 
-  // Blacklisted episodes and disabled podcasts are internal bookkeeping; never
-  // serialize them into the public watchlist payload.
-  const visibleEpisodes = episodes.filter(
-    e => !e.blacklisted && enabledPodcastIds.has(e.podcast_id),
-  );
+  // The conductor already excludes blacklisted episodes; keep only enabled podcasts.
+  const visibleEpisodes = episodes.filter(e => enabledPodcastIds.has(e.podcast_id));
 
   const podcasts: PodcastConfig[] = rawPodcasts.map(p => ({
     id: p.id,

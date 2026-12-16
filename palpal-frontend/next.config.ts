@@ -1,5 +1,10 @@
 import type { NextConfig } from "next";
 
+const isDev = process.env.NODE_ENV !== 'production';
+const scriptSrc = isDev
+  ? "'self' 'unsafe-inline' 'unsafe-eval'"
+  : "'self' 'unsafe-inline'";
+
 const nextConfig: NextConfig = {
   output: 'standalone',
   // The repo has an empty lockfile at palpal-app/ for tooling; keep Next's
@@ -8,10 +13,6 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: process.cwd(),
   compress: true,
   poweredByHeader: false,
-
-  experimental: {
-    optimizeCss: true,
-  },
 
   turbopack: {
     rules: {},
@@ -33,12 +34,13 @@ const nextConfig: NextConfig = {
         key: 'Content-Security-Policy',
         value: `
           default-src 'self';
-          script-src 'self' 'unsafe-inline' 'unsafe-eval';
+          script-src ${scriptSrc};
           style-src 'self' 'unsafe-inline';
-          img-src 'self' data: https: blob:;
+          img-src 'self' data: blob: https://img.youtube.com;
           font-src 'self' data:;
           connect-src 'self' https://www.youtube.com https://patreon.com https://www.twitch.tv https://ko-fi.com;
           frame-src https://www.youtube.com https://ko-fi.com;
+          frame-ancestors 'none';
           object-src 'none';
           base-uri 'self';
           form-action 'self';
@@ -47,7 +49,6 @@ const nextConfig: NextConfig = {
       },
       { key: 'X-Content-Type-Options', value: 'nosniff' },
       { key: 'X-Frame-Options', value: 'DENY' },
-      { key: 'X-XSS-Protection', value: '1; mode=block' },
       { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
       { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), interest-cohort=()' },
       { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },

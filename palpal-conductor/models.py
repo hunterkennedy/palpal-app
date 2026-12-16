@@ -52,20 +52,17 @@ class ChunksResponse(BaseModel):
 
 
 class EpisodeInfo(BaseModel):
-    # Public /episodes payload. Pipeline error details stay in /admin/episodes.
+    # Public /episodes payload. Pipeline internals (status, blacklist state,
+    # source names, timestamps) stay in /admin/episodes.
     id: str
     video_id: str
     title: str
     publication_date: Optional[Date]
-    status: str
-    blacklisted: bool
     podcast_id: str
     podcast_name: str
-    source_name: str
     site: str
     duration_seconds: Optional[float]
     youtube_url: str
-    created_at: Optional[DateTime] = None
 
 
 class EpisodeFilter(BaseModel):

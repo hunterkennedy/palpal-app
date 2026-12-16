@@ -88,11 +88,8 @@ export interface EpisodeInfo {
   video_id: string;
   title: string;
   publication_date: string | null;
-  status: string;
-  blacklisted: boolean;
   podcast_id: string;
   podcast_name: string;
-  source_name: string;
   site: string;
   duration_seconds: number | null;
   youtube_url: string;
@@ -115,11 +112,8 @@ export async function getEpisodes(): Promise<EpisodeInfo[]> {
     video_id: String(e.video_id),
     title: String(e.title),
     publication_date: typeof e.publication_date === 'string' ? e.publication_date : null,
-    status: String(e.status),
-    blacklisted: Boolean(e.blacklisted),
     podcast_id: String(e.podcast_id),
     podcast_name: String(e.podcast_name),
-    source_name: String(e.source_name),
     site: String(e.site),
     duration_seconds: typeof e.duration_seconds === 'number' ? e.duration_seconds : null,
     youtube_url: String(e.youtube_url),
