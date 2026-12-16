@@ -40,4 +40,10 @@ for TAG in "${VERSION}" latest; do
   docker push "${REGISTRY}/palpal-conductor:${TAG}"
 done
 
+if [ "${PRUNE_OLD_IMAGES:-1}" = "1" ]; then
+  echo "==> Pruning old GHCR versions (keeping current + previous)..."
+  "${REPO_ROOT}/scripts/prune-ghcr.sh" "${VERSION}" || \
+    echo "warning: GHCR prune failed (need gh auth with delete:packages); old versions left untouched"
+fi
+
 echo "==> Done. v${VERSION} (tags: ${VERSION}, latest)"
