@@ -14,6 +14,8 @@ import SearchResultCard from '@/components/SearchResultCard';
 interface SearchResultsProps {
   query: string;
   correctedQuery?: string | null;
+  relaxed?: boolean;
+  onSearchInstead?: (query: string) => void;
   results: SearchHit[];
   totalHits: number;
   error: ErrorState | null;
@@ -28,7 +30,7 @@ interface SearchResultsProps {
 }
 
 
-export default function SearchResults({ query, correctedQuery, results, totalHits, error, isSearching, hasSearched, isLoadingMore, hasMore, onLoadMore, refreshSaveStatus, groupBy = 'none', podcasts }: SearchResultsProps) {
+export default function SearchResults({ query, correctedQuery, relaxed = false, onSearchInstead, results, totalHits, error, isSearching, hasSearched, isLoadingMore, hasMore, onLoadMore, refreshSaveStatus, groupBy = 'none', podcasts }: SearchResultsProps) {
   const [savedChunkIds, setSavedChunkIds] = useState<Set<string>>(new Set());
   const [watchedVideoIds, setWatchedVideoIds] = useState<Set<string>>(new Set());
 
@@ -195,13 +197,27 @@ export default function SearchResults({ query, correctedQuery, results, totalHit
       aria-live="polite"
       aria-atomic="false"
     >
-      {correctedQuery && (
+      {correctedQuery ? (
         <p className="text-meta" aria-live="polite">
-          Showing results for &ldquo;<em>{correctedQuery}</em>&rdquo;
+          Showing results for &ldquo;<em>{correctedQuery}</em>&rdquo;.{' '}
+          {onSearchInstead && (
+            <button
+              type="button"
+              onClick={() => onSearchInstead(query)}
+              className="underline hover:text-orange-400 focus:outline-none focus:ring-2 focus:ring-orange-500 rounded"
+            >
+              Search instead for &ldquo;{query}&rdquo;
+            </button>
+          )}
         </p>
-      )}
+      ) : relaxed ? (
+        <p className="text-meta" aria-live="polite">
+          No exact matches for &ldquo;{query}&rdquo; &mdash; showing broader results using partial terms.
+        </p>
+      ) : null}
       <p className="text-meta" aria-live="polite">
-        {totalHits >= 1000 ? '1000+' : totalHits} result{totalHits !== 1 ? 's' : ''}{!correctedQuery && <> for &ldquo;{query}&rdquo;</>}
+        {totalHits >= 1000 ? '1000+' : totalHits} result{totalHits !== 1 ? 's' : ''}
+        {!correctedQuery && !relaxed && <> for &ldquo;{query}&rdquo;</>}
       </p>
 
       <div

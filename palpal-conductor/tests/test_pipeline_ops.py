@@ -10,7 +10,12 @@ import source_rebind
 import worker_status
 from activities import b2
 from activities.discovery import apply_discovery_results
-from activities.process import chunk_segments, format_timestamp, process_transcript
+from activities.process import (
+    _apply_word_frequency_delta,
+    chunk_segments,
+    format_timestamp,
+    process_transcript,
+)
 from source_rebind import (
     SourceRebindError,
     _classify,
@@ -92,6 +97,29 @@ async def test_process_transcript_inserts_chunks(monkeypatch):
     assert args[0] == "ep-1"
     assert args[2] == "hello world"
     assert args[14] == "vid1"
+
+
+@pytest.mark.asyncio
+async def test_word_frequency_delta_updates_only_changed_episode_words():
+    conn = FakeConn()
+    await _apply_word_frequency_delta(
+        conn,
+        old_stats={"old": (2, 3)},
+        new_stats={"old": (1, 1), "new": (2, 4)},
+    )
+    assert len(conn.execute_calls) == 3
+    for sql, args in conn.execute_calls[:2]:
+        assert args[0] == ["new", "old"]
+        assert args[1] == [2, -1]
+        assert args[2] == [4, -2]
+    assert conn.execute_calls[2][1] == (["new", "old"],)
+    assert "UPDATE word_frequencies" in conn.execute_calls[0][0]
+    assert "INSERT INTO word_frequencies" in conn.execute_calls[1][0]
+    assert "DELETE FROM word_frequencies" in conn.execute_calls[2][0]
+
+    conn.execute_calls.clear()
+    await _apply_word_frequency_delta(conn, {"same": (1, 1)}, {"same": (1, 1)})
+    assert conn.execute_calls == []
 
 
 def test_b2_disabled_and_key_helpers(monkeypatch):
@@ -322,6 +350,7 @@ async def test_analytics_record_search_and_open(monkeypatch):
     assert any("analytics_podcast_daily" in sql for sql in sqls)
     query_args = [args for sql, args in conn.execute_calls if "analytics_query_daily" in sql][0]
     assert query_args[1] == "hello world"
+    assert query_args[2:5] == (1, 1, 0)  # zero_result, corrected, low_result (0 results)
 
     conn.execute_calls.clear()
     ok_open = await analytics.record_open(
@@ -383,8 +412,18 @@ async def test_analytics_purge_dashboard_and_disable(monkeypatch):
         "day": today, "searches": 2, "unique_searchers": 1, "zero_result_searches": 1,
         "corrected_searches": 0, "opens": 1,
     }]
-    query_rows = [{"query": "hello", "searches": 2, "zero_result_searches": 1}]
-    zero_rows = [{"query": "nope", "searches": 1, "zero_result_searches": 1}]
+    query_rows = [{
+        "query": "hello", "searches": 2, "zero_result_searches": 1,
+        "corrected_searches": 1, "low_result_searches": 0,
+    }]
+    zero_rows = [{
+        "query": "nope", "searches": 1, "zero_result_searches": 1,
+        "corrected_searches": 0, "low_result_searches": 0,
+    }]
+    tuning_rows = [{
+        "query": "hello", "searches": 2, "zero_result_searches": 1,
+        "corrected_searches": 1, "low_result_searches": 0,
+    }]
     podcast_rows = [{
         "podcast_id": "pal", "display_name": "PAL", "enabled": True,
         "impressions": 25, "filtered_searches": 1, "opens": 0, "last_open": None,
@@ -394,13 +433,18 @@ async def test_analytics_purge_dashboard_and_disable(monkeypatch):
         "episode_title": "Ep", "start_formatted": "00:01", "text": "hello", "source_site": "youtube",
         "opens": 1, "last_opened": today,
     }]
-    dash_pool = FakePool(fetch_results=[daily_rows, query_rows, zero_rows, podcast_rows, clip_rows])
+    dash_pool = FakePool(fetch_results=[
+        daily_rows, query_rows, zero_rows, tuning_rows, podcast_rows, clip_rows,
+    ])
     monkeypatch.setattr(analytics.db, "get_pool", lambda: dash_pool)
     data = await analytics.dashboard(days=7, min_query_count=1, limit=10)
     assert data["totals"]["searches"] == 2
     assert data["totals"]["zero_result_rate"] == 0.5
     assert data["top_queries"][0]["query"] == "hello"
     assert data["top_queries"][0]["zero_result_rate"] == 0.5
+    assert data["top_queries"][0]["corrected_searches"] == 1
+    assert data["tuning_queries"][0]["query"] == "hello"
+    assert data["tuning_queries"][0]["low_result_searches"] == 0
     assert data["review_candidates"][0]["podcast_id"] == "pal"
     assert data["top_clips"][0]["chunk_id"] == "c1"
     assert data["retention"] == {"query_days": 180, "aggregate_days": 730}

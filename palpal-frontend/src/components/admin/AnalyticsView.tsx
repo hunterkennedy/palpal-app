@@ -98,14 +98,26 @@ function QueryTable({
   onExport,
 }: {
   rows: AnalyticsQuery[];
-  mode: 'top' | 'zero';
+  mode: 'top' | 'zero' | 'tuning';
   onExport: () => void;
 }) {
   if (!rows.length) {
     return (
       <EmptyState
-        title={mode === 'top' ? 'No searches in this range' : 'No zero-result searches'}
-        detail={mode === 'top' ? 'Try a wider date range.' : 'Nothing needs an index/content fix here.'}
+        title={
+          mode === 'top'
+            ? 'No searches in this range'
+            : mode === 'zero'
+              ? 'No zero-result searches'
+              : 'No query tuning candidates'
+        }
+        detail={
+          mode === 'top'
+            ? 'Try a wider date range.'
+            : mode === 'zero'
+              ? 'Nothing needs an index/content fix here.'
+              : 'Zero-result, low-result, and corrected searches will appear here.'
+        }
       />
     );
   }
@@ -122,8 +134,11 @@ function QueryTable({
           <thead>
             <tr>
               <th>Query</th>
-              <th>{mode === 'top' ? 'Searches' : 'Zero results'}</th>
-              <th>{mode === 'top' ? 'Zero-result rate' : 'Searches'}</th>
+              <th>Searches</th>
+              <th>Zero results</th>
+              {mode === 'tuning' ? <th>Low results</th> : null}
+              {mode === 'tuning' ? <th>Corrected</th> : null}
+              <th>Zero-result rate</th>
             </tr>
           </thead>
           <tbody>
@@ -134,12 +149,15 @@ function QueryTable({
               return (
                 <tr key={row.query}>
                   <td><span className="ac-row-title">{row.query}</span></td>
-                  <td className="ac-cell-mono">
-                    {fmtNumber(mode === 'top' ? row.searches : row.zero_result_searches)}
-                  </td>
-                  <td className="ac-cell-mono">
-                    {mode === 'top' ? pct(rate) : fmtNumber(row.searches)}
-                  </td>
+                  <td className="ac-cell-mono">{fmtNumber(row.searches)}</td>
+                  <td className="ac-cell-mono">{fmtNumber(row.zero_result_searches)}</td>
+                  {mode === 'tuning' ? (
+                    <td className="ac-cell-mono">{fmtNumber(row.low_result_searches ?? 0)}</td>
+                  ) : null}
+                  {mode === 'tuning' ? (
+                    <td className="ac-cell-mono">{fmtNumber(row.corrected_searches ?? 0)}</td>
+                  ) : null}
+                  <td className="ac-cell-mono">{pct(rate)}</td>
                 </tr>
               );
             })}
@@ -369,17 +387,47 @@ export default function AnalyticsView({
             onExport={() =>
               downloadCsv(
                 `palpal-zero-results-${days}d.csv`,
-                ['query', 'zero_result_searches', 'searches'],
+                ['query', 'zero_result_searches', 'searches', 'zero_result_rate'],
                 data.zero_result_queries.map((row) => [
                   row.query,
                   row.zero_result_searches,
                   row.searches,
+                  row.zero_result_rate ?? (row.searches ? row.zero_result_searches / row.searches : 0),
                 ]),
               )
             }
           />
         </section>
       </div>
+
+      <section className="ac-card">
+        <div className="ac-card-header">
+          <span className="ac-card-header-icon"><Search size={15} /></span>
+          <h2>Query tuning candidates</h2>
+        </div>
+        <p className="ac-tiny ac-subtle" style={{ marginTop: -8, marginBottom: 12 }}>
+          Queries with zero results, few results (1&ndash;5), or spelling corrections applied.
+          Use these to add synonyms, tune corrections, or check missing content.
+        </p>
+        <QueryTable
+          rows={data.tuning_queries ?? []}
+          mode="tuning"
+          onExport={() =>
+            downloadCsv(
+              `palpal-query-tuning-${days}d.csv`,
+              ['query', 'searches', 'zero_result_searches', 'low_result_searches', 'corrected_searches', 'zero_result_rate'],
+              (data.tuning_queries ?? []).map((row) => [
+                row.query,
+                row.searches,
+                row.zero_result_searches,
+                row.low_result_searches ?? 0,
+                row.corrected_searches ?? 0,
+                row.zero_result_rate ?? (row.searches ? row.zero_result_searches / row.searches : 0),
+              ]),
+            )
+          }
+        />
+      </section>
 
       <section className="ac-card">
         <div className="ac-card-header">

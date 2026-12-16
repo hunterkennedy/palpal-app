@@ -73,6 +73,7 @@ export default function Home() {
   const [totalHits, setTotalHits] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
   const [correctedQuery, setCorrectedQuery] = useState<string | null>(null);
+  const [isRelaxed, setIsRelaxed] = useState(false);
   const [searchError, setSearchError] = useState<ErrorState | null>(null);
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const [selectedPodcasts, setSelectedPodcasts] = useState<string[]>([]);
@@ -268,6 +269,8 @@ export default function Home() {
       setSearchResults([]);
       setTotalHits(0);
       setCurrentPage(1);
+      setCorrectedQuery(null);
+      setIsRelaxed(false);
       setSearchError(null);
       setIsSearching(false);
       return;
@@ -315,6 +318,7 @@ export default function Home() {
         setSearchResults(hits);
         setCurrentPage(1);
         setCorrectedQuery(results.correctedQuery ?? null);
+        setIsRelaxed(Boolean(results.relaxed));
 
         // Count intentional searches only, not "load more" pagination.
         const topPodcastIds = Array.from(
@@ -335,6 +339,8 @@ export default function Home() {
       console.error('Search error:', err);
       setSearchResults([]);
       setTotalHits(0);
+      setCorrectedQuery(null);
+      setIsRelaxed(false);
     } finally {
       setIsSearching(false);
       setIsLoadingMore(false);
@@ -374,6 +380,7 @@ export default function Home() {
     setCurrentPage(1);
     setSearchError(null);
     setCorrectedQuery(null);
+    setIsRelaxed(false);
     setIsSearching(false);
     setIsLoadingMore(false);
 
@@ -437,6 +444,11 @@ export default function Home() {
               key="search-results"
               query={searchQuery || ''}
               correctedQuery={correctedQuery}
+              relaxed={isRelaxed}
+              onSearchInstead={(query) => {
+                setSearchQuery(query);
+                handleImmediateSearch(query);
+              }}
               results={searchResults}
               totalHits={totalHits}
               error={searchError}

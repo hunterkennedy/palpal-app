@@ -58,6 +58,85 @@ def format_timestamp(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+async def _episode_word_frequency_stats(conn, episode_id: str) -> dict[str, tuple[int, int]]:
+    """Return {lexeme: (ndoc, nentry)} for one episode's current chunks."""
+    rows = await conn.fetch(
+        """
+        SELECT u.lexeme AS word,
+               COUNT(*)::int AS ndoc,
+               SUM(COALESCE(array_length(u.positions, 1), 0))::int AS nentry
+        FROM transcript_chunks tc
+        CROSS JOIN LATERAL unnest(tc.search_vector) AS u(lexeme, positions, weights)
+        WHERE tc.episode_id = $1::uuid
+          AND tc.search_vector IS NOT NULL
+          AND to_tsvector('english', u.lexeme) <> ''::tsvector
+        GROUP BY u.lexeme
+        """,
+        episode_id,
+    )
+    return {
+        row["word"]: (int(row["ndoc"]), int(row["nentry"]))
+        for row in rows
+    }
+
+
+async def _apply_word_frequency_delta(
+    conn,
+    old_stats: dict[str, tuple[int, int]],
+    new_stats: dict[str, tuple[int, int]],
+) -> None:
+    """Apply an episode's chunk add/remove delta to word_frequencies."""
+    delta: dict[str, tuple[int, int]] = {}
+    for word in old_stats.keys() | new_stats.keys():
+        old_ndoc, old_nentry = old_stats.get(word, (0, 0))
+        new_ndoc, new_nentry = new_stats.get(word, (0, 0))
+        d_ndoc = new_ndoc - old_ndoc
+        d_nentry = new_nentry - old_nentry
+        if d_ndoc or d_nentry:
+            delta[word] = (d_ndoc, d_nentry)
+    if not delta:
+        return
+
+    words = sorted(delta)
+    ndocs = [delta[word][0] for word in words]
+    nentries = [delta[word][1] for word in words]
+
+    await conn.execute(
+        """
+        UPDATE word_frequencies wf
+        SET ndoc = GREATEST(0, wf.ndoc + d.ndoc),
+            nentry = GREATEST(0, wf.nentry + d.nentry)
+        FROM (
+            SELECT *
+            FROM unnest($1::text[], $2::int[], $3::int[]) AS d(word, ndoc, nentry)
+            ORDER BY word
+        ) d
+        WHERE wf.word = d.word
+        """,
+        words, ndocs, nentries,
+    )
+    await conn.execute(
+        """
+        INSERT INTO word_frequencies (word, ndoc, nentry)
+        SELECT d.word, d.ndoc, d.nentry
+        FROM unnest($1::text[], $2::int[], $3::int[]) AS d(word, ndoc, nentry)
+        WHERE d.ndoc > 0
+        ORDER BY d.word
+        ON CONFLICT (word) DO NOTHING
+        """,
+        words, ndocs, nentries,
+    )
+    await conn.execute(
+        """
+        DELETE FROM word_frequencies
+        WHERE word = ANY($1::text[])
+          AND ndoc <= 0
+          AND nentry <= 0
+        """,
+        words,
+    )
+
+
 async def process_transcript(episode_id: str, transcript: dict, target_words: int = 50) -> None:
     """
     Chunk the transcript segments and bulk-insert into transcript_chunks.
@@ -107,6 +186,8 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
 
     async with pool.acquire() as conn:
         async with conn.transaction():
+            old_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)
+
             await conn.execute(
                 "DELETE FROM transcript_chunks WHERE episode_id = $1::uuid",
                 episode_id,
@@ -147,15 +228,16 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
                     episode_title, video_id, publication_date,
                 )
 
+            new_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)
+            await _apply_word_frequency_delta(conn, old_frequency_stats, new_frequency_stats)
+
     logger.info(
         f"Episode {episode_id}: inserted {len(chunks)} transcript chunks"
     )
 
-    await refresh_word_frequencies()
-
 
 async def refresh_word_frequencies() -> None:
-    """Rebuild word_frequencies from the current search vectors. Called after each episode."""
+    """Full rebuild of word_frequencies (maintenance/fallback; normal processing is incremental)."""
     pool = db.get_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -164,4 +246,5 @@ async def refresh_word_frequencies() -> None:
                 INSERT INTO word_frequencies (word, ndoc, nentry)
                 SELECT word, ndoc, nentry
                 FROM ts_stat('SELECT search_vector FROM transcript_chunks')
+                WHERE to_tsvector('english', word) <> ''::tsvector
             """)

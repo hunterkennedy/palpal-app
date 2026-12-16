@@ -50,11 +50,7 @@ async def test_search_success_passes_filters_and_returns_results(monkeypatch):
     async def fake_correct(pool, q):
         return None
 
-    async def fake_get_int(key, default=0):
-        return 50
-
     monkeypatch.setattr(main, "correct_query", fake_correct)
-    monkeypatch.setattr(main.pipeline_settings, "get_int", fake_get_int)
     pool = FakePool(
         fetch_results=[[chunk_row()]],
         fetchrow_results=[{"count": 1}],
@@ -64,6 +60,7 @@ async def test_search_success_passes_filters_and_returns_results(monkeypatch):
     original_fetch = pool.fetch
     async def capture_fetch(sql, *args):
         seen["args"] = args
+        seen["sql"] = sql
         return await original_fetch(sql, *args)
     monkeypatch.setattr(pool, "fetch", capture_fetch)
 
@@ -84,36 +81,157 @@ async def test_search_success_passes_filters_and_returns_results(monkeypatch):
     assert data["total"] == 1
     assert data["page"] == 2
     assert data["page_size"] == 5
+    assert data["relaxed"] is False
     assert data["results"][0]["id"] == "chunk-1"
     assert data["results"][0]["text_highlighted"].startswith("<mark>")
     assert data["corrected_query"] is None
-    # search_q, podcast_id, page_size, offset, date_from, date_to
+    # search_q, podcast_id, page_size, offset, date_from, date_to, tsquery
     assert seen["args"][0] == "hello"
     assert seen["args"][1] == "pal"
     assert seen["args"][2] == 5
     assert seen["args"][3] == 5
     assert seen["args"][4] == date(2026, 1, 1)
     assert seen["args"][5] == date(2026, 12, 31)
+    assert seen["args"][6] == "'hello'"
+    assert "to_tsquery('simple'" in seen["sql"]
+    assert "tc.next_context" in seen["sql"]
+    assert "LIMIT $3 OFFSET $4" in seen["sql"]
+    assert "LIMIT 10001" in pool.fetchrow_calls[0][0]
 
 
 @pytest.mark.asyncio
-async def test_search_uses_corrected_query_when_available(monkeypatch):
+async def test_search_corrects_only_when_original_has_no_results(monkeypatch):
+    calls = {"correct": 0}
+
     async def fake_correct(pool, q):
+        calls["correct"] += 1
         return "hello world"
 
-    async def fake_get_int(key, default=0):
-        return 50
-
     monkeypatch.setattr(main, "correct_query", fake_correct)
-    monkeypatch.setattr(main.pipeline_settings, "get_int", fake_get_int)
-    pool = FakePool(fetch_results=[[]], fetchrow_results=[{"count": 0}])
+    pool = FakePool(
+        fetch_results=[[], [chunk_row(text="hello world")]],
+        fetchrow_results=[{"count": 0}, {"count": 1}],
+    )
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)
     async with client() as c:
         res = await c.get("/search?q=helo")
     assert res.status_code == 200
     body = res.json()
     assert body["corrected_query"] == "hello world"
-    assert body["total"] == 0
+    assert body["relaxed"] is False
+    assert body["total"] == 1
+    assert calls["correct"] == 1
+
+    # When the original query has results, spell correction isn't triggered.
+    calls["correct"] = 0
+    pool2 = FakePool(
+        fetch_results=[[chunk_row()]],
+        fetchrow_results=[{"count": 1}],
+    )
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool2)
+    async with client() as c:
+        res2 = await c.get("/search?q=hello")
+    assert res2.json()["corrected_query"] is None
+    assert calls["correct"] == 0
+
+
+@pytest.mark.asyncio
+async def test_search_relaxed_fallback_uses_prefix_terms(monkeypatch):
+    seen = {}
+
+    async def fake_correct(pool, q):
+        return None
+
+    monkeypatch.setattr(main, "correct_query", fake_correct)
+    pool = FakePool(
+        fetch_results=[[], [chunk_row(text="marshmallow")]],
+        fetchrow_results=[{"count": 0}, {"count": 1}],
+    )
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+
+    original_fetch = pool.fetch
+    async def capture_fetch(sql, *args):
+        seen["sql"] = sql
+        seen["args"] = args
+        return await original_fetch(sql, *args)
+    monkeypatch.setattr(pool, "fetch", capture_fetch)
+
+    async with client() as c:
+        res = await c.get("/search?q=marshm")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["relaxed"] is True
+    assert body["corrected_query"] is None
+    assert body["total"] == 1
+    assert ":*" in seen["args"][6]
+    assert body["results"][0]["text_highlighted"] == "<mark>marshmallow</mark>"
+
+
+def test_correctable_words_and_replacement_preserve_syntax():
+    assert main._correctable_words('"there\'s multiple" eating -poop OR smores') == [
+        "eating", "smores"
+    ]
+    corrected = main._apply_query_corrections(
+        '"helo wrld" -helo helo OR wrld',
+        {"helo": "hello", "wrld": "world"},
+    )
+    assert corrected == '"helo wrld" -helo hello OR world'
+
+
+@pytest.mark.asyncio
+async def test_search_uses_phrase_highlighter_and_boundary_edge_plan(monkeypatch):
+    seen = {}
+
+    async def fake_correct(pool, q):
+        return None
+
+    monkeypatch.setattr(main, "correct_query", fake_correct)
+    pool = FakePool(
+        fetch_results=[[
+            chunk_row(
+                text="There's multiple things",
+                text_highlighted="ignored",
+            )
+        ]],
+        fetchrow_results=[{"count": 1}],
+        fetchval_results=[10],  # phrase is selective enough to check boundaries
+    )
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+
+    original_fetch = pool.fetch
+    async def capture_fetch(sql, *args):
+        seen["sql"] = sql
+        seen["args"] = args
+        return await original_fetch(sql, *args)
+    monkeypatch.setattr(pool, "fetch", capture_fetch)
+
+    async with client() as c:
+        res = await c.get("/search", params={"q": '"there\'s multiple"'})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["results"][0]["text_highlighted"] == "<mark>There's multiple</mark> things"
+    assert "'there' <-> 'multipl'" in seen["args"][6]
+    assert "'there' <-> 'is' <-> 'multipl'" in seen["args"][6]
+    assert "palpal_search" in seen["sql"]
+    assert "edge_matches" in seen["sql"]
+    assert "next_context" in seen["sql"]
+    assert "ts_rank(" in seen["sql"]
+    assert "ts_rank_cd(" not in seen["sql"]
+
+
+def test_format_search_rows_extends_text_for_boundary_phrase():
+    from search_utils import parse_query
+
+    plan = parse_query('"Blue Peanut Yeah"')
+    rows = [chunk_row(
+        text="This is Big Blue Peanut.",
+        next_context="Yeah. He is cute.",
+        episode_title="Title",
+    )]
+    results = main._format_search_rows(rows, plan.highlight)
+    assert results[0].text == "This is Big Blue Peanut. Yeah. He is cute."
+    assert "<mark>Blue Peanut. Yeah</mark>" in results[0].text_highlighted
+    assert results[0].title_highlighted == "Title"
 
 
 @pytest.mark.asyncio

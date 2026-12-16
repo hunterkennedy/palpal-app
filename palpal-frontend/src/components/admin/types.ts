@@ -292,6 +292,9 @@ export interface AnalyticsQuery {
   searches: number;
   zero_result_searches: number;
   zero_result_rate?: number;
+  corrected_searches?: number;
+  low_result_searches?: number;
+  low_result_rate?: number;
 }
 
 export interface AnalyticsPodcast {
@@ -326,6 +329,7 @@ export interface AnalyticsData {
   daily: AnalyticsDailyPoint[];
   top_queries: AnalyticsQuery[];
   zero_result_queries: AnalyticsQuery[];
+  tuning_queries: AnalyticsQuery[];
   podcasts: AnalyticsPodcast[];
   top_clips: AnalyticsClip[];
   review_candidates: AnalyticsPodcast[];

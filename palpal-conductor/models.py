@@ -43,6 +43,7 @@ class SearchResponse(BaseModel):
     page_size: int
     results: list[ChunkResult]
     corrected_query: Optional[str] = None
+    relaxed: bool = False
 
 
 class ChunksResponse(BaseModel):

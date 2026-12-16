@@ -142,6 +142,13 @@ def _as_int(value) -> int:
     return int(value) if value is not None else 0
 
 
+def _field(row, key: str):
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return 0
+
+
 async def record_search(
     *,
     query: str,
@@ -164,6 +171,7 @@ async def record_search(
     day = _salt_day
     unique_searchers = _note_visitor(client_ip)
     zero_result = 1 if result_count <= 0 else 0
+    low_result = 1 if 0 < result_count <= 5 else 0
     corrected_flag = 1 if corrected else 0
 
     pool = db.get_pool()
@@ -194,14 +202,19 @@ async def record_search(
                 await conn.execute(
                     """
                     INSERT INTO analytics_query_daily
-                        (day, query, searches, zero_result_searches)
-                    VALUES ($1, $2, 1, $3)
+                        (day, query, searches, zero_result_searches,
+                         corrected_searches, low_result_searches)
+                    VALUES ($1, $2, 1, $3, $4, $5)
                     ON CONFLICT (day, query) DO UPDATE SET
                         searches = analytics_query_daily.searches + 1,
                         zero_result_searches = analytics_query_daily.zero_result_searches
-                            + EXCLUDED.zero_result_searches
+                            + EXCLUDED.zero_result_searches,
+                        corrected_searches = analytics_query_daily.corrected_searches
+                            + EXCLUDED.corrected_searches,
+                        low_result_searches = analytics_query_daily.low_result_searches
+                            + EXCLUDED.low_result_searches
                     """,
-                    day, normalized_query, zero_result,
+                    day, normalized_query, zero_result, corrected_flag, low_result,
                 )
 
             if podcast_filter:
@@ -363,7 +376,14 @@ async def dashboard(
         "analytics_aggregate_retention_days", default=730
     )
 
-    daily_rows, query_rows, zero_rows, podcast_rows, clip_rows = await asyncio.gather(
+    (
+        daily_rows,
+        query_rows,
+        zero_rows,
+        tuning_rows,
+        podcast_rows,
+        clip_rows,
+    ) = await asyncio.gather(
         pool.fetch(
             """
             SELECT d::date AS day,
@@ -382,7 +402,9 @@ async def dashboard(
             """
             SELECT query,
                    SUM(searches)::bigint AS searches,
-                   SUM(zero_result_searches)::bigint AS zero_result_searches
+                   SUM(zero_result_searches)::bigint AS zero_result_searches,
+                   SUM(corrected_searches)::bigint AS corrected_searches,
+                   SUM(low_result_searches)::bigint AS low_result_searches
             FROM analytics_query_daily
             WHERE day >= $1 AND day <= $2
             GROUP BY query
@@ -396,13 +418,42 @@ async def dashboard(
             """
             SELECT query,
                    SUM(searches)::bigint AS searches,
-                   SUM(zero_result_searches)::bigint AS zero_result_searches
+                   SUM(zero_result_searches)::bigint AS zero_result_searches,
+                   SUM(corrected_searches)::bigint AS corrected_searches,
+                   SUM(low_result_searches)::bigint AS low_result_searches
             FROM analytics_query_daily
             WHERE day >= $1 AND day <= $2
             GROUP BY query
             HAVING SUM(zero_result_searches) > 0
                AND SUM(searches) >= $3
             ORDER BY zero_result_searches DESC, searches DESC, query ASC
+            LIMIT $4
+            """,
+            start, end, min_query_count, limit,
+        ),
+        pool.fetch(
+            """
+            SELECT query,
+                   SUM(searches)::bigint AS searches,
+                   SUM(zero_result_searches)::bigint AS zero_result_searches,
+                   SUM(corrected_searches)::bigint AS corrected_searches,
+                   SUM(low_result_searches)::bigint AS low_result_searches
+            FROM analytics_query_daily
+            WHERE day >= $1 AND day <= $2
+            GROUP BY query
+            HAVING SUM(searches) >= $3
+               AND (
+                   SUM(zero_result_searches) > 0
+                   OR SUM(corrected_searches) > 0
+                   OR SUM(low_result_searches) > 0
+               )
+            ORDER BY (
+                SUM(zero_result_searches) * 2
+                + SUM(corrected_searches)
+                + SUM(low_result_searches)
+            ) DESC,
+            SUM(searches) DESC,
+            query ASC
             LIMIT $4
             """,
             start, end, min_query_count, limit,
@@ -469,28 +520,24 @@ async def dashboard(
     total_corrected = sum(row["corrected_searches"] for row in daily)
     total_opens = sum(row["opens"] for row in daily)
 
-    queries = [
-        {
+    def query_entry(row) -> dict:
+        searches = _as_int(row["searches"])
+        zero = _as_int(row["zero_result_searches"])
+        corrected = _as_int(_field(row, "corrected_searches"))
+        low = _as_int(_field(row, "low_result_searches"))
+        return {
             "query": row["query"],
-            "searches": _as_int(row["searches"]),
-            "zero_result_searches": _as_int(row["zero_result_searches"]),
+            "searches": searches,
+            "zero_result_searches": zero,
+            "corrected_searches": corrected,
+            "low_result_searches": low,
+            "zero_result_rate": round(zero / searches, 4) if searches else 0.0,
+            "low_result_rate": round(low / searches, 4) if searches else 0.0,
         }
-        for row in query_rows
-    ]
-    for row in queries:
-        row["zero_result_rate"] = (
-            round(row["zero_result_searches"] / row["searches"], 4)
-            if row["searches"] else 0.0
-        )
 
-    zero_queries = [
-        {
-            "query": row["query"],
-            "searches": _as_int(row["searches"]),
-            "zero_result_searches": _as_int(row["zero_result_searches"]),
-        }
-        for row in zero_rows
-    ]
+    queries = [query_entry(row) for row in query_rows]
+    zero_queries = [query_entry(row) for row in zero_rows]
+    tuning_queries = [query_entry(row) for row in tuning_rows]
 
     podcasts = []
     for row in podcast_rows:
@@ -554,6 +601,7 @@ async def dashboard(
         "daily": daily,
         "top_queries": queries,
         "zero_result_queries": zero_queries,
+        "tuning_queries": tuning_queries,
         "podcasts": podcasts,
         "top_clips": clips,
         "review_candidates": review_candidates,

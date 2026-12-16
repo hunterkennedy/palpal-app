@@ -24,6 +24,7 @@ export interface ConductorSearchResponse {
   page_size: number;
   results: ConductorChunk[];
   corrected_query?: string;
+  relaxed?: boolean;
 }
 
 export interface ConductorChunk {
