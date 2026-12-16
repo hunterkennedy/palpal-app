@@ -3,6 +3,8 @@ name: Security checks
 on:
   push:
   pull_request:
+  schedule:
+    - cron: '17 11 * * 1' # weekly, Monday 11:17 UTC / ~03:17 Pacific
   workflow_dispatch:
 
 permissions:
@@ -62,3 +64,34 @@ jobs:
         run: npm run lint
       - name: Build
         run: npm run build
+
+  image-scan:
+    name: Trivy image scan (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: frontend
+            context: palpal-frontend
+            dockerfile: palpal-frontend/Dockerfile
+          - service: conductor
+            context: palpal-conductor
+            dockerfile: palpal-conductor/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image for scanning
+        run: |
+          docker build \
+            -f ${{ matrix.dockerfile }} \
+            -t palpal-${{ matrix.service }}:ci \
+            ${{ matrix.context }}
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: palpal-${{ matrix.service }}:ci
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          vuln-type: os,library
