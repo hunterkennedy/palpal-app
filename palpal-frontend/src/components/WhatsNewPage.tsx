@@ -1,5 +1,6 @@
 import sanitizeHtml from 'sanitize-html';
 import type { WhatsNewEntry } from '@/lib/conductor';
+import PageViewTracker from '@/components/PageViewTracker';
 
 interface WhatsNewPageProps {
   entries: WhatsNewEntry[];
@@ -16,6 +17,7 @@ function formatDate(iso: string): string {
 export default function WhatsNewPage({ entries }: WhatsNewPageProps) {
   return (
     <div>
+      <PageViewTracker action="whats-new" />
       <div className="mb-12">
         <h1 className="heading-primary">What's New</h1>
       </div>

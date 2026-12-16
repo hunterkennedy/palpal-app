@@ -54,6 +54,10 @@ async function loadAnalyticsOpen() {
   return import('./analytics/open/route');
 }
 
+async function loadAnalyticsFeature() {
+  return import('./analytics/feature/route');
+}
+
 async function makeAdminToken() {
   const { createAdminToken } = await import('@/lib/auth');
   return createAdminToken();
@@ -148,6 +152,55 @@ describe('analytics ingestion routes', () => {
     expect(gpc.status).toBe(204);
     expect(invalid.status).toBe(204);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('feature route enforces privacy, allowlist, and admin exclusion', async () => {
+    const { POST } = await loadAnalyticsFeature();
+    const body = { feature: 'watchlist', action: 'view' };
+
+    const gpc = await POST(jsonRequest('https://palpal.example/api/analytics/feature', body, { 'sec-gpc': '1' }));
+    const dnt = await POST(jsonRequest('https://palpal.example/api/analytics/feature', body, { dnt: '1' }));
+    const cross = await POST(jsonRequest('https://palpal.example/api/analytics/feature', body, {
+      origin: 'https://evil.example', 'sec-fetch-site': 'cross-site',
+    }));
+    const oversized = await POST(new NextRequest('https://palpal.example/api/analytics/feature', {
+      method: 'POST',
+      headers: {
+        host: 'palpal.example', origin: 'https://palpal.example',
+        'sec-fetch-site': 'same-origin', 'content-type': 'application/json',
+      },
+      body: 'x'.repeat(2000),
+    }));
+    const unknown = await POST(jsonRequest('https://palpal.example/api/analytics/feature', {
+      feature: 'watchlist', action: 'free text',
+    }));
+    const unknownFeature = await POST(jsonRequest('https://palpal.example/api/analytics/feature', {
+      feature: 'made-up', action: 'view',
+    }));
+    expect([gpc.status, dnt.status, cross.status, oversized.status, unknown.status, unknownFeature.status])
+      .toEqual([204, 204, 204, 204, 204, 204]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    authState.cookie = await makeAdminToken();
+    const admin = await POST(jsonRequest('https://palpal.example/api/analytics/feature', body));
+    expect(admin.status).toBe(204);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('feature route forwards allowlisted same-origin events', async () => {
+    const { POST } = await loadAnalyticsFeature();
+    const res = await POST(jsonRequest(
+      'https://palpal.example/api/analytics/feature',
+      { feature: 'saved_page', action: 'view' },
+      { 'cf-connecting-ip': '203.0.113.9' },
+    ));
+    expect(res.status).toBe(204);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://conductor.test/analytics/feature');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer admin-secret');
+    expect((init.headers as Record<string, string>)['X-Forwarded-For']).toBe('203.0.113.9');
+    expect(JSON.parse(String(init.body))).toEqual({ feature: 'saved_page', action: 'view' });
   });
 });
 

@@ -13,6 +13,11 @@ const searchEventSchema = z.object({
   podcast_filter: z.string().max(100).nullable().optional().default(null),
   top_podcast_ids: z.array(z.string().max(100)).max(10).optional().default([]),
   corrected: z.boolean().optional().default(false),
+  podcast_scope: z.enum(['all', 'single', 'multi']).optional().default('all'),
+  date_range: z.enum([
+    'all', 'last_week', 'last_month', 'last_3_months', 'last_year', 'custom',
+  ]).optional().default('all'),
+  group_by: z.enum(['none', 'podcast', 'episode']).optional().default('none'),
 });
 
 function noContent(): NextResponse {
@@ -90,6 +95,9 @@ export async function POST(request: NextRequest) {
         podcast_filter: parsed.data.podcast_filter || null,
         top_podcast_ids: parsed.data.top_podcast_ids,
         corrected: parsed.data.corrected,
+        podcast_scope: parsed.data.podcast_scope,
+        date_range: parsed.data.date_range,
+        group_by: parsed.data.group_by,
       }),
       cache: 'no-store',
     });

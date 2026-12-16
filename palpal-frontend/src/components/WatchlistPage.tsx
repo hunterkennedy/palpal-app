@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Image from 'next/image';
 import { CheckCircle2, Circle, Play, Tv2, Trash2, ChevronUp, ChevronDown, ChevronsUpDown, Download, Upload } from 'lucide-react';
 import { getWatchedVideoIds, toggleWatched, clearWatched, exportWatched, importWatched } from '@/lib/watchlist';
 import { PodcastConfig } from '@/types/podcast';
 import { EpisodeInfo } from '@/lib/conductor';
+import { trackFeature, trackOpen } from '@/lib/analytics';
+import ConfirmDialog from '@/components/ConfirmDialog';
 
 type FilterOption = 'all' | 'unwatched' | 'watched';
 type SiteFilter = 'all' | 'youtube' | 'patreon' | 'rss';
@@ -71,13 +73,20 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [watched, setWatched] = useState<Set<string>>(new Set());
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const viewTracked = useRef(false);
 
   useEffect(() => {
     setWatched(getWatchedVideoIds());
+    if (!viewTracked.current) {
+      viewTracked.current = true;
+      trackFeature('watchlist', 'view');
+    }
   }, []);
 
   const handleToggle = useCallback((videoId: string) => {
     const nowWatched = toggleWatched(videoId);
+    trackFeature('watchlist', nowWatched ? 'mark_watched' : 'mark_unwatched');
     setWatched(prev => {
       const next = new Set(prev);
       if (nowWatched) next.add(videoId);
@@ -87,13 +96,14 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
   }, []);
 
   const handleClearAll = () => {
-    if (confirm('Clear all watched history? This cannot be undone.')) {
-      clearWatched();
-      setWatched(new Set());
-    }
+    trackFeature('watchlist', 'clear_all');
+    clearWatched();
+    setWatched(new Set());
+    setShowClearConfirm(false);
   };
 
   const handleExport = () => {
+    trackFeature('watchlist', 'export');
     exportWatched(episodes.map(e => ({
       video_id: e.video_id,
       title: e.title,
@@ -103,6 +113,7 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    trackFeature('watchlist', 'import');
     try {
       const added = await importWatched(file);
       setWatched(getWatchedVideoIds());
@@ -115,6 +126,7 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
   };
 
   const handleSort = (col: SortColumn) => {
+    trackFeature('watchlist', 'sort_change');
     if (sortCol === col) {
       setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -122,6 +134,9 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
       setSortDir(col === 'title' ? 'asc' : 'desc');
     }
   };
+
+  const sortAria = (col: SortColumn): 'ascending' | 'descending' | 'none' =>
+    sortCol === col ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
 
   const podcastEpisodes = useMemo(
     () => episodes.filter(e => e.podcast_id === selectedPodcastId),
@@ -177,14 +192,14 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
   }, [podcastEpisodes, filter, siteFilter, watched, sortCol, sortDir]);
 
   const thClass =
-    'px-2 sm:px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider select-none cursor-pointer group';
+    'px-2 sm:px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider select-none';
   const thStyle = { color: 'var(--text-muted)', borderBottom: '1px solid var(--border-primary)' };
 
   return (
     <div>
       {/* Page Header */}
       <div className="mb-12">
-        <h1 className="heading-primary">Episodes</h1>
+        <h1 className="heading-primary">Watchlist</h1>
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <p className="text-xl text-body">
             {totalWatched} episode{totalWatched !== 1 ? 's' : ''} watched across all podcasts
@@ -219,7 +234,8 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
             />
             {totalWatched > 0 && (
               <button
-                onClick={handleClearAll}
+                type="button"
+                onClick={() => setShowClearConfirm(true)}
                 className="flex items-center gap-2 px-3 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 text-gray-200 hover:bg-red-500/10 hover:text-red-300"
                 aria-label="Clear history"
               >
@@ -243,7 +259,9 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
                   return (
                     <button
                       key={pod.id}
+                      type="button"
                       onClick={() => {
+                        trackFeature('watchlist', 'podcast_select');
                         setSelectedPodcastId(pod.id);
                         setFilter('all');
                         setSiteFilter('all');
@@ -293,7 +311,11 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
                   {(['all', 'unwatched', 'watched'] as FilterOption[]).map(f => (
                     <button
                       key={f}
-                      onClick={() => setFilter(f)}
+                      type="button"
+                      onClick={() => {
+                        trackFeature('watchlist', 'filter_change');
+                        setFilter(f);
+                      }}
                       className={`px-4 py-2 rounded-2xl text-sm font-medium transition-all duration-300 ${
                         filter === f ? 'pill-selected' : 'pill-enhanced'
                       }`}
@@ -314,7 +336,11 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
                         .map(s => (
                         <button
                           key={s}
-                          onClick={() => setSiteFilter(s)}
+                          type="button"
+                          onClick={() => {
+                            trackFeature('watchlist', 'filter_change');
+                            setSiteFilter(s);
+                          }}
                           className={`px-4 py-2 rounded-2xl text-sm font-medium transition-all duration-300 ${
                             siteFilter === s ? 'pill-selected' : 'pill-enhanced'
                           }`}
@@ -349,36 +375,48 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
                             <th
                               className={thClass}
                               style={thStyle}
-                              onClick={() => handleSort('title')}
+                              aria-sort={sortAria('title')}
                             >
-                              <span className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleSort('title')}
+                                className="flex items-center gap-1.5 uppercase tracking-wider font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded"
+                              >
                                 Title
                                 <SortIcon column="title" sortCol={sortCol} sortDir={sortDir} />
-                              </span>
+                              </button>
                             </th>
 
                             {/* Date */}
                             <th
                               className={`${thClass} hidden sm:table-cell w-36`}
                               style={thStyle}
-                              onClick={() => handleSort('date')}
+                              aria-sort={sortAria('date')}
                             >
-                              <span className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleSort('date')}
+                                className="flex items-center gap-1.5 uppercase tracking-wider font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded"
+                              >
                                 Date
                                 <SortIcon column="date" sortCol={sortCol} sortDir={sortDir} />
-                              </span>
+                              </button>
                             </th>
 
                             {/* Duration */}
                             <th
                               className={`${thClass} hidden md:table-cell w-24`}
                               style={thStyle}
-                              onClick={() => handleSort('duration')}
+                              aria-sort={sortAria('duration')}
                             >
-                              <span className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleSort('duration')}
+                                className="flex items-center gap-1.5 uppercase tracking-wider font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded"
+                              >
                                 Duration
                                 <SortIcon column="duration" sortCol={sortCol} sortDir={sortDir} />
-                              </span>
+                              </button>
                             </th>
 
                             {/* Watch link col — not sortable */}
@@ -451,6 +489,15 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
                                         : 'text-red-400 hover:text-red-300'
                                     }`}
                                     aria-label={`Watch "${ep.title}"`}
+                                    onClick={() => {
+                                      trackFeature('watchlist', 'open');
+                                      trackOpen({
+                                        podcast_id: ep.podcast_id,
+                                        episode_id: /^[0-9a-f-]{36}$/i.test(ep.id) ? ep.id : null,
+                                        chunk_id: null,
+                                        source_site: ep.site || null,
+                                      });
+                                    }}
                                   >
                                     <Play className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
                                     <span className="hidden sm:inline">Watch</span>
@@ -479,6 +526,15 @@ export default function WatchlistPage({ initialEpisodes, initialPodcasts }: Watc
                 </div>
               </section>
             )}
+            <ConfirmDialog
+              open={showClearConfirm}
+              title="Clear watched history?"
+              message="This clears every watched episode mark stored in this browser. This cannot be undone."
+              confirmLabel="Clear history"
+              tone="danger"
+              onConfirm={handleClearAll}
+              onClose={() => setShowClearConfirm(false)}
+            />
           </>
       </div>
 

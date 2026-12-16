@@ -42,13 +42,72 @@ _TABLES = (
     "analytics_query_daily",
     "analytics_podcast_daily",
     "analytics_clip_daily",
+    "analytics_feature_daily",
+    "analytics_search_option_daily",
 )
+
+# Fixed allowlist of feature-usage events. Only these pairs are accepted by the
+# ingestion endpoint and recorded, so the beacon cannot smuggle free text or
+# identifiers into the database.
+ALLOWED_FEATURE_ACTIONS: dict[str, tuple[str, ...]] = {
+    "search": (
+        "load_more",
+        "clear",
+        "error_server",
+        "error_rate_limit",
+        "error_network",
+        "context_open",
+        "context_load_more",
+        "context_error",
+    ),
+    "save": ("save", "unsave"),
+    "notes": ("save",),
+    "saved_page": (
+        "view",
+        "clear_all",
+        "context_open",
+        "count_0",
+        "count_1_10",
+        "count_11_50",
+        "count_51_plus",
+    ),
+    "watchlist": (
+        "view",
+        "mark_watched",
+        "mark_unwatched",
+        "podcast_select",
+        "filter_change",
+        "sort_change",
+        "clear_all",
+        "export",
+        "import",
+        "open",
+    ),
+    "filters": ("modal_open", "podcast_dropdown_open", "applied"),
+    "page": ("search", "about", "whats-new"),
+}
+
+# Search option dimensions are also enum-only so the dashboard can compare
+# filter usage against the total number of searches without storing free text.
+ALLOWED_SEARCH_OPTIONS: dict[str, tuple[str, ...]] = {
+    "podcast_scope": ("all", "single", "multi"),
+    "date_range": (
+        "all",
+        "last_week",
+        "last_month",
+        "last_3_months",
+        "last_year",
+        "custom",
+    ),
+    "group_by": ("none", "podcast", "episode"),
+}
 
 # In-memory state. Restarting conductor resets the daily salt and visitor set;
 # the database keeps the maximum count seen for the day.
 _salt: bytes = secrets.token_bytes(32)
 _salt_day: date = datetime.now(TIMEZONE).date()
 _visitors: set[bytes] = set()
+_feature_visitors: dict[tuple[str, str], set[bytes]] = {}
 
 
 def today() -> date:
@@ -58,19 +117,21 @@ def today() -> date:
 
 def reset_memory() -> None:
     """Forget the current day's in-memory visitor hashes and rotate the salt."""
-    global _salt, _salt_day, _visitors
+    global _salt, _salt_day, _visitors, _feature_visitors
     _salt = secrets.token_bytes(32)
     _salt_day = today()
     _visitors = set()
+    _feature_visitors = {}
 
 
 def _rotate_day() -> None:
-    global _salt, _salt_day, _visitors
+    global _salt, _salt_day, _visitors, _feature_visitors
     current = today()
     if current != _salt_day:
         _salt = secrets.token_bytes(32)
         _salt_day = current
         _visitors = set()
+        _feature_visitors = {}
 
 
 def normalize_query(raw: str) -> str | None:
@@ -118,17 +179,37 @@ def _clean_ids(values: list[str]) -> list[str]:
     return cleaned
 
 
+def _visitor_digest(client_ip: str | None) -> bytes | None:
+    if not client_ip:
+        return None
+    return hmac.new(
+        _salt,
+        client_ip.encode("utf-8", "ignore"),
+        hashlib.sha256,
+    ).digest()[:16]
+
+
 def _note_visitor(client_ip: str | None) -> int:
     """Add the IP's daily hash to the in-memory set and return the set size."""
     _rotate_day()
-    if client_ip:
-        digest = hmac.new(
-            _salt,
-            client_ip.encode("utf-8", "ignore"),
-            hashlib.sha256,
-        ).digest()[:16]
+    digest = _visitor_digest(client_ip)
+    if digest:
         _visitors.add(digest)
     return len(_visitors)
+
+
+def _note_feature_visitor(feature: str, action: str, client_ip: str | None) -> int:
+    """Track unique daily visitors for one allowlisted feature event, in memory."""
+    _rotate_day()
+    bucket = _feature_visitors.setdefault((feature, action), set())
+    digest = _visitor_digest(client_ip)
+    if digest:
+        bucket.add(digest)
+    return len(bucket)
+
+
+def is_allowed_feature_event(feature: str, action: str) -> bool:
+    return action in ALLOWED_FEATURE_ACTIONS.get(feature, ())
 
 
 def _row_count(result: str) -> int:
@@ -157,6 +238,9 @@ async def record_search(
     top_podcast_ids: list[str],
     corrected: bool,
     client_ip: str | None,
+    podcast_scope: str = "all",
+    date_range: str = "all",
+    group_by: str = "none",
 ) -> bool:
     """Record one intentional search. Returns False when analytics is disabled."""
     if not await pipeline_settings.get("analytics_enabled", default=True):
@@ -166,6 +250,14 @@ async def record_search(
     normalized_query = normalize_query(query) if store_queries else None
     podcast_filter = _clean_id(podcast_filter)
     top_podcast_ids = _clean_ids(top_podcast_ids)
+    search_options = {
+        "podcast_scope": podcast_scope
+        if podcast_scope in ALLOWED_SEARCH_OPTIONS["podcast_scope"] else "all",
+        "date_range": date_range
+        if date_range in ALLOWED_SEARCH_OPTIONS["date_range"] else "all",
+        "group_by": group_by
+        if group_by in ALLOWED_SEARCH_OPTIONS["group_by"] else "none",
+    }
 
     _rotate_day()
     day = _salt_day
@@ -241,6 +333,55 @@ async def record_search(
                     [(day, podcast_id) for podcast_id in top_podcast_ids],
                 )
 
+            await conn.executemany(
+                """
+                INSERT INTO analytics_search_option_daily
+                    (day, dimension, value, searches)
+                VALUES ($1, $2, $3, 1)
+                ON CONFLICT (day, dimension, value) DO UPDATE SET
+                    searches = analytics_search_option_daily.searches + 1
+                """,
+                [
+                    (day, dimension, value)
+                    for dimension, value in search_options.items()
+                ],
+            )
+
+    return True
+
+
+async def record_feature(
+    *,
+    feature: str,
+    action: str,
+    client_ip: str | None,
+) -> bool:
+    """Record one allowlisted feature-usage event as a daily aggregate."""
+    if not is_allowed_feature_event(feature, action):
+        return False
+    if not await pipeline_settings.get("analytics_enabled", default=True):
+        return False
+
+    _rotate_day()
+    day = _salt_day
+    unique_visitors = _note_feature_visitor(feature, action, client_ip)
+    pool = db.get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO analytics_feature_daily
+                (day, feature, action, events, unique_visitors)
+            VALUES ($1, $2, $3, 1, $4)
+            ON CONFLICT (day, feature, action) DO UPDATE SET
+                events = analytics_feature_daily.events + 1,
+                unique_visitors = GREATEST(
+                    analytics_feature_daily.unique_visitors,
+                    EXCLUDED.unique_visitors
+                ),
+                updated_at = NOW()
+            """,
+            day, feature, action, unique_visitors,
+        )
     return True
 
 
@@ -335,6 +476,8 @@ async def purge_old_analytics() -> dict[str, int]:
             "analytics_search_daily",
             "analytics_podcast_daily",
             "analytics_clip_daily",
+            "analytics_feature_daily",
+            "analytics_search_option_daily",
         ):
             result = await pool.execute(
                 f"DELETE FROM {table} WHERE day < $1",
@@ -383,6 +526,8 @@ async def dashboard(
         tuning_rows,
         podcast_rows,
         clip_rows,
+        feature_rows,
+        search_option_rows,
     ) = await asyncio.gather(
         pool.fetch(
             """
@@ -500,6 +645,29 @@ async def dashboard(
             """,
             start, end, limit,
         ),
+        pool.fetch(
+            """
+            SELECT feature, action,
+                   SUM(events)::bigint AS events,
+                   SUM(unique_visitors)::bigint AS unique_visitor_days
+            FROM analytics_feature_daily
+            WHERE day >= $1 AND day <= $2
+            GROUP BY feature, action
+            ORDER BY events DESC, feature ASC, action ASC
+            """,
+            start, end,
+        ),
+        pool.fetch(
+            """
+            SELECT dimension, value,
+                   SUM(searches)::bigint AS searches
+            FROM analytics_search_option_daily
+            WHERE day >= $1 AND day <= $2
+            GROUP BY dimension, value
+            ORDER BY dimension ASC, searches DESC, value ASC
+            """,
+            start, end,
+        ),
     )
 
     daily = [
@@ -575,6 +743,25 @@ async def dashboard(
         for row in clip_rows
     ]
 
+    features = [
+        {
+            "feature": row["feature"],
+            "action": row["action"],
+            "events": _as_int(row["events"]),
+            "unique_visitor_days": _as_int(row["unique_visitor_days"]),
+        }
+        for row in feature_rows
+    ]
+
+    search_options = [
+        {
+            "dimension": row["dimension"],
+            "value": row["value"],
+            "searches": _as_int(row["searches"]),
+        }
+        for row in search_option_rows
+    ]
+
     return {
         "timezone": TIMEZONE_NAME,
         "range": {
@@ -605,4 +792,6 @@ async def dashboard(
         "podcasts": podcasts,
         "top_clips": clips,
         "review_candidates": review_candidates,
+        "features": features,
+        "search_options": search_options,
     }

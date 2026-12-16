@@ -94,6 +94,7 @@ async def test_search_success_passes_filters_and_returns_results(monkeypatch):
     assert seen["args"][5] == date(2026, 12, 31)
     assert seen["args"][6] == "'hello'"
     assert "to_tsquery('simple'" in seen["sql"]
+    assert "ANY(string_to_array($2, ','))" in seen["sql"]
     assert "tc.next_context" in seen["sql"]
     assert "LIMIT $3 OFFSET $4" in seen["sql"]
     assert "LIMIT 10001" in pool.fetchrow_calls[0][0]
@@ -392,8 +393,13 @@ async def test_analytics_search_and_open_ingestion(monkeypatch):
         captured.append(("open", kwargs))
         return True
 
+    async def fake_record_feature(**kwargs):
+        captured.append(("feature", kwargs))
+        return True
+
     monkeypatch.setattr(main.analytics, "record_search", fake_record_search)
     monkeypatch.setattr(main.analytics, "record_open", fake_record_open)
+    monkeypatch.setattr(main.analytics, "record_feature", fake_record_feature)
     headers = {
         "Authorization": "Bearer admin-secret",
         "X-Forwarded-For": "1.2.3.4, 203.0.113.9",
@@ -407,6 +413,9 @@ async def test_analytics_search_and_open_ingestion(monkeypatch):
                 "podcast_filter": "pal",
                 "top_podcast_ids": ["pal"],
                 "corrected": True,
+                "podcast_scope": "multi",
+                "date_range": "last_month",
+                "group_by": "podcast",
             },
             headers=headers,
         )
@@ -428,4 +437,24 @@ async def test_analytics_search_and_open_ingestion(monkeypatch):
     assert captured[0][1]["client_ip"] == "203.0.113.9"
     assert captured[1][0] == "open"
     assert captured[1][1]["podcast_id"] == "pal"
+    assert captured[0][1]["podcast_scope"] == "multi"
+    assert captured[0][1]["date_range"] == "last_month"
+    assert captured[0][1]["group_by"] == "podcast"
+
+    async with client() as c:
+        feature_res = await c.post(
+            "/analytics/feature",
+            json={"feature": "watchlist", "action": "view"},
+            headers=headers,
+        )
+        invalid_res = await c.post(
+            "/analytics/feature",
+            json={"feature": "watchlist", "action": "free text"},
+            headers=headers,
+        )
+    assert feature_res.status_code == 204
+    assert invalid_res.status_code == 400
+    assert captured[2][0] == "feature"
+    assert captured[2][1]["feature"] == "watchlist"
+    assert captured[2][1]["action"] == "view"
     assert str(captured[1][1]["chunk_id"]) == "00000000-0000-0000-0000-000000000002"

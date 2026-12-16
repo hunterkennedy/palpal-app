@@ -1,6 +1,7 @@
 'use client';
 
 import Image from 'next/image';
+import PageViewTracker from '@/components/PageViewTracker';
 import { GithubIcon } from '@/components/GithubIcon';
 
 const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? 'contact@palpal.app';
@@ -8,6 +9,7 @@ const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? 'contact@palpal.a
 export default function AboutPage() {
   return (
     <div>
+      <PageViewTracker action="about" />
       {/* Page Header */}
       <div className="mb-12">
         <h1 className="heading-primary">

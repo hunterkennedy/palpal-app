@@ -1,10 +1,17 @@
 export const dynamic = 'force-dynamic';
 
+import type { Metadata } from 'next';
+
 import Navbar from '@/components/Navbar';
 import WatchlistPage from '@/components/WatchlistPage';
 import { getEpisodes, getPodcasts } from '@/lib/conductor';
 import { PodcastConfig } from '@/types/podcast';
 import Footer from '@/components/Footer';
+
+export const metadata: Metadata = {
+  title: 'Watchlist - palpal',
+  description: 'Track watched podcast episodes across shows',
+};
 
 export default async function Watchlist() {
   const [episodes, rawPodcasts] = await Promise.all([

@@ -1,7 +1,6 @@
 "use client";
 
-import { useRouter, useSearchParams } from 'next/navigation';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Image from 'next/image';
 import { X, SlidersHorizontal, Search, ChevronDown, Check } from 'lucide-react';
 import { DateRange } from './SearchFilters';
@@ -9,10 +8,12 @@ import DateRangeFilter from './DateRangeFilter';
 import GroupByFilter, { GroupByOption } from './GroupByFilter';
 import FilterModal from './FilterModal';
 import { PodcastConfig } from '@/types/podcast';
+import { trackFeature } from '@/lib/analytics';
 
 interface SearchBarProps {
   searchQuery: string;
   onSearchChange: (query: string) => void;
+  onSearchClear?: () => void;
   onSearchFocus?: (inputElement: HTMLInputElement) => void;
   onSearchBlur?: () => void;
   onSearch?: (query: string) => void;
@@ -23,6 +24,8 @@ interface SearchBarProps {
   onPodcastSelectionChange: (podcasts: string[]) => void;
   dateRange: DateRange;
   onDateRangeChange: (range: DateRange) => void;
+  customStartDate?: string;
+  customEndDate?: string;
   onCustomDateChange?: (startDate: string, endDate: string) => void;
   groupBy: GroupByOption;
   onGroupByChange: (groupBy: GroupByOption) => void;
@@ -31,6 +34,7 @@ interface SearchBarProps {
 export default function SearchBar({
   searchQuery,
   onSearchChange,
+  onSearchClear,
   onSearchFocus,
   onSearchBlur,
   onSearch,
@@ -41,36 +45,35 @@ export default function SearchBar({
   onPodcastSelectionChange,
   dateRange,
   onDateRangeChange,
+  customStartDate = '',
+  customEndDate = '',
   onCustomDateChange,
   groupBy,
   onGroupByChange
 }: SearchBarProps) {
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [showPodcastDropdown, setShowPodcastDropdown] = useState(false);
   const podcastDropdownRef = useRef<HTMLDivElement>(null);
-  const [customStartDate, setCustomStartDate] = useState(searchParams?.get('startDate') || '');
-  const [customEndDate, setCustomEndDate] = useState(searchParams?.get('endDate') || '');
 
+  // Close podcast dropdown on click-outside or Escape
   useEffect(() => {
-    const startDate = searchParams?.get('startDate');
-    const endDate = searchParams?.get('endDate');
-    if (startDate) setCustomStartDate(startDate);
-    if (endDate) setCustomEndDate(endDate);
-  }, [searchParams]);
-
-  // Close podcast dropdown on click-outside
-  useEffect(() => {
+    if (!showPodcastDropdown) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (podcastDropdownRef.current && !podcastDropdownRef.current.contains(event.target as Node)) {
         setShowPodcastDropdown(false);
       }
     };
-    if (showPodcastDropdown) {
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowPodcastDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, [showPodcastDropdown]);
 
   const enabledPodcasts = podcasts.filter(p => p.enabled);
@@ -113,7 +116,23 @@ export default function SearchBar({
   };
 
   const handleClearSearch = () => {
-    onSearchChange('');
+    if (onSearchClear) {
+      onSearchClear();
+    } else {
+      onSearchChange('');
+    }
+  };
+
+  const openFilterModal = () => {
+    trackFeature('filters', 'modal_open');
+    setShowFilterModal(true);
+  };
+
+  const togglePodcastDropdown = () => {
+    if (!showPodcastDropdown) {
+      trackFeature('filters', 'podcast_dropdown_open');
+    }
+    setShowPodcastDropdown(v => !v);
   };
 
   const handleApplyFilters = (filters: {
@@ -129,22 +148,14 @@ export default function SearchBar({
     if (filters.dateRange === 'custom') {
       handleCustomDateChange(filters.customStartDate, filters.customEndDate);
     }
+    trackFeature('filters', 'applied');
   };
 
-  const handleCustomDateChange = (startDate: string, endDate: string) => {
-    setCustomStartDate(startDate);
-    setCustomEndDate(endDate);
-    const newSearchParams = new URLSearchParams(searchParams?.toString());
-    newSearchParams.set('startDate', startDate);
-    newSearchParams.set('endDate', endDate);
-    router.push(`?${newSearchParams.toString()}`);
-    if (onCustomDateChange) {
-      onCustomDateChange(startDate, endDate);
-    }
-  };
+  const handleCustomDateChange = useCallback((startDate: string, endDate: string) => {
+    onCustomDateChange?.(startDate, endDate);
+  }, [onCustomDateChange]);
 
-  const enabledPodcastCount = podcasts.filter(p => p.enabled).length;
-  const isPodcastFiltered = selectedPodcasts.length > 0 && selectedPodcasts.length < enabledPodcastCount;
+  const isPodcastFiltered = !isAllMode;
   const hasActiveFilters = isPodcastFiltered || dateRange !== 'all' || groupBy !== 'none';
 
   return (
@@ -177,7 +188,8 @@ export default function SearchBar({
       {/* ── Mobile filter button ── */}
       <div className="md:hidden mb-4 max-w-4xl mx-auto">
         <button
-          onClick={() => setShowFilterModal(true)}
+          type="button"
+          onClick={openFilterModal}
           className="relative w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-sm font-medium transition-all duration-200"
           style={{
             background: hasActiveFilters
@@ -201,7 +213,7 @@ export default function SearchBar({
 
       {/* ── Search capsule + podcast dropdown wrapper ── */}
       <div className="relative max-w-4xl mx-auto" ref={podcastDropdownRef}>
-        <form onSubmit={handleSearchSubmit}>
+        <form role="search" onSubmit={handleSearchSubmit}>
           <div
             className="search-bar-enhanced flex items-center rounded-[28px] overflow-hidden"
             style={{ minHeight: '72px' }}
@@ -217,7 +229,10 @@ export default function SearchBar({
             {/* Scope chip — desktop only */}
             <button
               type="button"
-              onClick={() => setShowPodcastDropdown(v => !v)}
+              onClick={togglePodcastDropdown}
+              aria-haspopup="listbox"
+              aria-expanded={showPodcastDropdown}
+              aria-controls="podcast-scope-panel"
               className="hidden md:flex items-center gap-1.5 flex-shrink-0 rounded-full px-3 py-1.5 text-sm font-medium transition-all duration-200"
               style={{
                 background: !isAllMode ? 'rgba(254,133,0,0.12)' : 'var(--surface-elevated)',
@@ -250,8 +265,9 @@ export default function SearchBar({
 
             {/* Input */}
             <input
-              type="text"
+              type="search"
               value={searchQuery}
+              aria-label="Search transcripts"
               onChange={handleSearchChange}
               onFocus={(e) => onSearchFocus?.(e.target)}
               onBlur={onSearchBlur}
@@ -304,6 +320,7 @@ export default function SearchBar({
         {/* ── Podcast dropdown panel ── */}
         {showPodcastDropdown && (
           <div
+            id="podcast-scope-panel"
             className="absolute top-full left-0 right-0 mt-3 rounded-2xl overflow-hidden z-50"
             style={{
               background: 'var(--surface-primary)',

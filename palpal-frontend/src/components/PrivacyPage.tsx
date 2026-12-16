@@ -8,7 +8,7 @@ import {
 } from '@/lib/analytics';
 
 const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? 'contact@palpal.app';
-const LAST_UPDATED = 'October 30, 2026';
+const LAST_UPDATED = 'December 16, 2026';
 
 export default function PrivacyPage() {
   const [analyticsOptOut, setAnalyticsOptOutState] = useState<boolean | null>(null);
@@ -78,6 +78,15 @@ export default function PrivacyPage() {
             outbound watch or listen links were opened. This helps me understand which searches and podcasts are useful.
           </p>
           <p className="section-text mb-4">
+            palpal also records aggregate counts of which features are used &mdash; for example whether a search used a
+            date range, grouping, or multiple-podcast scope; expanding episode context; saving or removing a clip; saving a
+            note; visiting the Saved or Watchlist pages and taking actions such as marking an episode watched, filtering,
+            sorting, exporting, or importing; opening the filter controls; and visiting the About or What&apos;s New pages.
+            These are fixed event names chosen by palpal, stored only as daily counters keyed to the date, feature, and
+            action. They contain no search text, clip text, or other free-form content, and they are not linked to your
+            searches or to each other.
+          </p>
+          <p className="section-text mb-4">
             I do not store your IP address, a user ID, a session ID, a cookie ID, a browser fingerprint, your user agent,
             or the page you came from. I do not link a search to a result you opened, and I do not build a profile of you.
             Analytics data is never sold or shared and is not used for advertising.
@@ -85,9 +94,9 @@ export default function PrivacyPage() {
           <p className="section-text mb-4">
             Search text is normalized and obvious personal data such as email addresses, phone numbers, and URLs is
             redacted before storage. Queries are stored as daily aggregates only, not as individual search events. To
-            estimate how many different people search each day, I process your IP address in memory and turn it into a
-            keyed hash using a random secret that is generated fresh each day and never written to disk. Only the daily
-            count is stored. The secret and the in-memory hashes are discarded at the end of the day or when the service
+            estimate how many different people search each day (and how many approximate daily visitors used a feature),
+            I process your IP address in memory and turn it into a keyed hash using a random secret that is generated
+            fresh each day and never written to disk. Only the daily count is stored. The secret and the in-memory hashes are discarded at the end of the day or when the service
             restarts, so searches cannot be linked across days or back to you. The number is approximate because using
             multiple devices may count you more than once, and sharing a connection may count several people as one.
           </p>
@@ -145,7 +154,7 @@ export default function PrivacyPage() {
         <section>
           <h2 className="section-title">Your Saved Content and Preferences</h2>
           <p className="section-text">
-            Your selected podcasts, saved clips, watchlist, notes, theme preference, and analytics opt-out choice are
+            Your selected podcasts, saved clips, watchlist, notes, and analytics opt-out choice are
             stored in your browser&apos;s local storage. This data never leaves your device and I have no access to it.
             You can clear it at any time through your browser settings.
           </p>
@@ -186,9 +195,9 @@ export default function PrivacyPage() {
         <section>
           <h2 className="section-title">Data Retention</h2>
           <p className="section-text mb-4">
-            Search text aggregates are kept for up to 180 days. Daily totals and podcast/clip aggregates are kept for up
-            to 730 days. The in-memory visitor hashes used to estimate daily unique searchers are discarded within 24
-            hours or when the service restarts.
+            Search text aggregates are kept for up to 180 days. Daily totals, podcast/clip aggregates, and feature-usage
+            counters are kept for up to 730 days. The in-memory visitor hashes used to estimate daily unique searchers
+            and feature visitors are discarded within 24 hours or when the service restarts.
           </p>
           <p className="section-text">
             Application logs are rotated at a fixed maximum size, so older entries are discarded automatically. Data in

@@ -10,6 +10,7 @@ import { SearchResultsSkeleton } from '@/components/LoadingSkeleton';
 import { PodcastConfig } from '@/types/podcast';
 import { GroupByOption } from '@/components/GroupByFilter';
 import SearchResultCard from '@/components/SearchResultCard';
+import { trackFeature } from '@/lib/analytics';
 
 interface SearchResultsProps {
   query: string;
@@ -69,6 +70,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
     const isSaved = savedChunkIds.has(hit.id);
 
     if (isSaved) {
+      trackFeature('save', 'unsave');
       unsaveChunk(hit.id);
       setSavedChunkIds(prev => {
         const next = new Set(prev);
@@ -91,6 +93,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
         episode_id: hit.episode_id,
         site: hit.site,
       };
+      trackFeature('save', 'save');
       saveChunk(chunkData);
       setSavedChunkIds(prev => {
         const next = new Set(prev).add(hit.id);
@@ -194,11 +197,9 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
       className="space-y-6"
       role="region"
       aria-label="Search results"
-      aria-live="polite"
-      aria-atomic="false"
     >
       {correctedQuery ? (
-        <p className="text-meta" aria-live="polite">
+        <p className="text-meta" role="status" aria-live="polite">
           Showing results for &ldquo;<em>{correctedQuery}</em>&rdquo;.{' '}
           {onSearchInstead && (
             <button
@@ -211,20 +212,16 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
           )}
         </p>
       ) : relaxed ? (
-        <p className="text-meta" aria-live="polite">
+        <p className="text-meta" role="status" aria-live="polite">
           No exact matches for &ldquo;{query}&rdquo; &mdash; showing broader results using partial terms.
         </p>
       ) : null}
-      <p className="text-meta" aria-live="polite">
+      <p className="text-meta" role="status" aria-live="polite">
         {totalHits >= 1000 ? '1000+' : totalHits} result{totalHits !== 1 ? 's' : ''}
         {!correctedQuery && !relaxed && <> for &ldquo;{query}&rdquo;</>}
       </p>
 
-      <div
-        className="space-y-6"
-        role="list"
-        aria-label="Search results list"
-      >
+      <div className="space-y-6">
         {Object.entries(groupedResults).map(([groupKey, hits]) => (
           <div key={groupKey} className={groupBy !== 'none' ? 'space-y-4' : ''}>
             {/* Group Header */}
@@ -258,7 +255,11 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
             )}
 
             {/* Results in this group */}
-            <div className={`${groupBy !== 'none' ? 'ml-4 space-y-4' : 'space-y-4'}`}>
+            <div
+              className={`${groupBy !== 'none' ? 'ml-4 space-y-4' : 'space-y-4'}`}
+              role="list"
+              aria-label={groupBy !== 'none' ? `${getGroupTitle(groupKey, hits)} results` : 'Search results list'}
+            >
               {hits.map((hit, index) => (
                 <SearchResultCard
                   key={hit.id || `${groupKey}-${index}`}

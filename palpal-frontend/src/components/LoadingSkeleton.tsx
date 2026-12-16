@@ -17,7 +17,8 @@ export default function LoadingSkeleton({
   height,
   count = 1
 }: LoadingSkeletonProps) {
-  const baseClasses = "animate-pulse bg-gradient-to-r from-gray-300 via-gray-200 to-gray-300 dark:from-gray-700 dark:via-gray-600 dark:to-gray-700";
+  const baseClasses = "animate-pulse";
+  const backgroundStyle = { backgroundColor: 'var(--surface-secondary)' };
 
   const getVariantClasses = () => {
     switch (variant) {
@@ -34,6 +35,7 @@ export default function LoadingSkeleton({
   };
 
   const style = {
+    ...backgroundStyle,
     ...(width && { width }),
     ...(height && { height })
   };
@@ -51,22 +53,9 @@ export default function LoadingSkeleton({
   );
 }
 
-export function PodcastCardSkeleton() {
-  return (
-    <div className="w-48 flex-shrink-0 animate-fadeInUp">
-      <div className="relative rounded-2xl aspect-[4/3] overflow-hidden border-3 border-gray-200 dark:border-gray-700">
-        <LoadingSkeleton variant="card" className="absolute inset-0" />
-        <div className="absolute inset-0 flex items-center justify-center">
-          <LoadingSkeleton variant="circle" className="mb-4" />
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function SearchResultsSkeleton() {
   return (
-    <div className="space-y-4 animate-fadeIn">
+    <div className="space-y-4" aria-hidden="true">
       {Array.from({ length: 5 }).map((_, index) => (
         <div key={index} className="card-primary p-6">
           <div className="flex gap-4">

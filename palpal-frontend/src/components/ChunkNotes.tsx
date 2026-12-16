@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Edit3, Save, X, FileText } from 'lucide-react';
 import { getChunkNotes, updateChunkNotes } from '@/lib/cookies';
+import { trackFeature } from '@/lib/analytics';
 
 interface ChunkNotesProps {
   chunkId: string;
@@ -26,6 +27,7 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
   };
 
   const handleSave = () => {
+    trackFeature('notes', 'save');
     updateChunkNotes(chunkId, tempNotes);
     setNotes(tempNotes);
     setIsEditing(false);
@@ -68,6 +70,7 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
             onMouseOver={(e) => e.currentTarget.style.color = 'var(--text-primary)'}
             onMouseOut={(e) => e.currentTarget.style.color = 'var(--text-muted)'}
             title={notes ? 'Edit note' : 'Add note'}
+            aria-label={notes ? 'Edit note' : 'Add note'}
           >
             <Edit3 className="w-4 h-4" />
           </button>
@@ -92,6 +95,7 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
               className="p-1 rounded transition-colors"
               style={{ color: 'var(--accent-primary)' }}
               title="Save (Ctrl+Enter)"
+              aria-label="Save note"
             >
               <Save className="w-3 h-3" />
             </button>
@@ -100,6 +104,7 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
               className="p-1 rounded transition-colors"
               style={{ color: 'var(--text-muted)' }}
               title="Cancel (Esc)"
+              aria-label="Cancel editing note"
             >
               <X className="w-3 h-3" />
             </button>

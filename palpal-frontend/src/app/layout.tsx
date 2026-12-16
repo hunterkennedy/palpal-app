@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import ErrorBoundary from "@/components/ErrorBoundary";
-import ClientWrapper from "@/components/ClientWrapper";
 import { Suspense } from "react";
 
 const inter = Inter({
@@ -29,12 +28,16 @@ export default async function RootLayout({
         className={`${inter.variable} antialiased`}
         suppressHydrationWarning
       >
-<ErrorBoundary>
-          <ClientWrapper>
-            <Suspense fallback={<div>Loading...</div>}>
-              {children}
-            </Suspense>
-          </ClientWrapper>
+        <ErrorBoundary>
+          <Suspense
+            fallback={
+              <div className="page-container items-center justify-center">
+                <div className="spinner" role="status" aria-label="Loading" />
+              </div>
+            }
+          >
+            {children}
+          </Suspense>
         </ErrorBoundary>
       </body>
     </html>

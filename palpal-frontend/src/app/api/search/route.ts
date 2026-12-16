@@ -73,9 +73,18 @@ export async function GET(request: NextRequest) {
 
     const { date_from, date_to } = computeDateBounds(rawDateRange, rawStartDate, rawEndDate);
 
+    // podcast_id may be a single ID or a comma-separated list selected in the
+    // UI. Bound length/count to keep the upstream query string sane.
+    const podcastIds = (rawPodcastId || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0 && id.length <= 100)
+      .slice(0, 50);
+    const podcastFilter = podcastIds.length > 0 ? podcastIds.join(',') : undefined;
+
     const conductorResult = await searchChunks({
       q: query,
-      podcast_id: rawPodcastId || undefined,
+      podcast_id: podcastFilter,
       page,
       page_size: limit,
       date_from,

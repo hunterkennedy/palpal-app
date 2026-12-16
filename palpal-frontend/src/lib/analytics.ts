@@ -8,12 +8,29 @@
 
 const OPTOUT_KEY = 'palpal_analytics_optout';
 
+export type AnalyticsFeature =
+  | 'search'
+  | 'save'
+  | 'notes'
+  | 'saved_page'
+  | 'watchlist'
+  | 'filters'
+  | 'page';
+
 export interface SearchAnalyticsEvent {
   query: string;
   result_count: number;
   podcast_filter: string | null;
   top_podcast_ids: string[];
   corrected: boolean;
+  podcast_scope?: 'all' | 'single' | 'multi';
+  date_range?: 'all' | 'last_week' | 'last_month' | 'last_3_months' | 'last_year' | 'custom';
+  group_by?: 'none' | 'podcast' | 'episode';
+}
+
+export interface FeatureAnalyticsEvent {
+  feature: AnalyticsFeature;
+  action: string;
 }
 
 export interface OpenAnalyticsEvent {
@@ -90,6 +107,10 @@ export function trackSearch(event: SearchAnalyticsEvent): void {
 
 export function trackOpen(event: OpenAnalyticsEvent): void {
   send('/api/analytics/open', event, true);
+}
+
+export function trackFeature(feature: AnalyticsFeature, action: string): void {
+  send('/api/analytics/feature', { feature, action }, true);
 }
 
 /** Whether analytics is disabled for this browser. */

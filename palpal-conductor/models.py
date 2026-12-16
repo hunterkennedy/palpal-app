@@ -1,5 +1,5 @@
 from datetime import date as Date, datetime as DateTime
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -98,6 +98,16 @@ class AnalyticsSearchEvent(BaseModel):
     podcast_filter: Optional[str] = Field(default=None, max_length=100)
     top_podcast_ids: list[str] = Field(default_factory=list, max_length=10)
     corrected: bool = False
+    podcast_scope: Literal["all", "single", "multi"] = "all"
+    date_range: Literal[
+        "all", "last_week", "last_month", "last_3_months", "last_year", "custom"
+    ] = "all"
+    group_by: Literal["none", "podcast", "episode"] = "none"
+
+
+class AnalyticsFeatureEvent(BaseModel):
+    feature: str = Field(min_length=1, max_length=50)
+    action: str = Field(min_length=1, max_length=50)
 
 
 class AnalyticsOpenEvent(BaseModel):

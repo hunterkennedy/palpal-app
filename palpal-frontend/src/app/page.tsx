@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Image from 'next/image';
 import SearchResults from '@/components/SearchResults';
@@ -11,53 +11,74 @@ import { DateRange } from '@/components/SearchFilters';
 import { GroupByOption } from '@/components/GroupByFilter';
 import { SearchHit, ErrorState } from '@/types';
 import { loadUserPreferences, saveUserPreferences } from '@/lib/cookies';
-import { trackSearch } from '@/lib/analytics';
+import { trackFeature, trackSearch } from '@/lib/analytics';
 import { PodcastConfig } from '@/types/podcast';
 
 // SearchHit interface moved to @/types
 
-const getErrorState = (error: unknown): ErrorState => {
-  const errorWithResponse = error as { response?: { status?: number } };
-  if (errorWithResponse?.response?.status === 429) {
+interface SearchRequestError extends Error {
+  status?: number;
+}
+
+interface SearchSnapshot {
+  query: string;
+  selectedPodcasts: string[];
+  enabledPodcastIds: string[];
+  dateRange: DateRange;
+  customStartDate: string;
+  customEndDate: string;
+  groupBy: GroupByOption;
+}
+
+const getErrorState = (
+  error: unknown,
+  retry: () => void
+): { state: ErrorState; featureAction: 'error_rate_limit' | 'error_server' | 'error_network' } => {
+  const status = (error as SearchRequestError | undefined)?.status;
+
+  if (status === 429) {
     return {
-      type: 'rate_limit',
-      title: 'Too Many Requests',
-      message: 'Please wait a moment before searching again.',
-      action: {
-        label: 'Try Again',
-        handler: () => window.location.reload()
-      }
+      featureAction: 'error_rate_limit',
+      state: {
+        type: 'rate_limit',
+        title: 'Too Many Requests',
+        message: 'Please wait a moment before searching again.',
+        action: { label: 'Try Again', handler: retry },
+      },
     };
   }
-  
-  if (errorWithResponse?.response?.status && errorWithResponse.response.status >= 500) {
+
+  if (status && status >= 500) {
     return {
-      type: 'server_error',
-      title: 'Service Temporarily Unavailable',
-      message: 'Our search service is having issues. Please try again in a few minutes.',
-      action: {
-        label: 'Retry',
-        handler: () => window.location.reload()
-      }
+      featureAction: 'error_server',
+      state: {
+        type: 'server_error',
+        title: 'Service Temporarily Unavailable',
+        message: 'Our search service is having issues. Please try again in a few minutes.',
+        action: { label: 'Retry', handler: retry },
+      },
     };
   }
-  
-  if (errorWithResponse?.response?.status === 400) {
+
+  if (status === 400) {
     return {
-      type: 'invalid_input',
-      title: 'Invalid Search',
-      message: 'Please check your search terms and try again.',
+      featureAction: 'error_server',
+      state: {
+        type: 'invalid_input',
+        title: 'Invalid Search',
+        message: 'Please check your search terms and try again.',
+      },
     };
   }
-  
+
   return {
-    type: 'connection',
-    title: 'Database Connection Problem',
-    message: 'Try again in a few moments',
-    action: {
-      label: 'Retry',
-      handler: () => window.location.reload()
-    }
+    featureAction: 'error_network',
+    state: {
+      type: 'connection',
+      title: 'Connection Problem',
+      message: 'Could not reach the search service. Check your connection and try again.',
+      action: { label: 'Retry', handler: retry },
+    },
   };
 };
 
@@ -66,6 +87,7 @@ export default function Home() {
   const searchParams = useSearchParams();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [submittedQuery, setSubmittedQuery] = useState('');
   const [hasSearched, setHasSearched] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -75,6 +97,7 @@ export default function Home() {
   const [correctedQuery, setCorrectedQuery] = useState<string | null>(null);
   const [isRelaxed, setIsRelaxed] = useState(false);
   const [searchError, setSearchError] = useState<ErrorState | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const [selectedPodcasts, setSelectedPodcasts] = useState<string[]>([]);
   const [placeholderIndex, setPlaceholderIndex] = useState(0);
@@ -89,6 +112,18 @@ export default function Home() {
 
   const [podcasts, setPodcasts] = useState<PodcastConfig[]>([]);
   const [friendlyPlaceholders, setFriendlyPlaceholders] = useState<string[]>(["search..."]);
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+
+  const requestIdRef = useRef(0);
+  const lastSnapshotRef = useRef<SearchSnapshot | null>(null);
+  const submittedQueryRef = useRef('');
+  const pageViewTracked = useRef(false);
+
+  useEffect(() => {
+    if (pageViewTracked.current) return;
+    pageViewTracked.current = true;
+    trackFeature('page', 'search');
+  }, []);
 
   useEffect(() => {
     fetch('/api/podcasts')
@@ -100,11 +135,11 @@ export default function Home() {
       .then((data: string[]) => { if (data.length) setFriendlyPlaceholders(data); })
       .catch(() => {});
   }, []);
+
   const enabledPodcastIds = useMemo(
     () => podcasts.filter(p => p.enabled).map(p => p.id).sort(),
     [podcasts]
   );
-  const [isSearchFocused, setIsSearchFocused] = useState(false);
 
   // Function to update URL with current search state
   const updateURL = useCallback((params: {
@@ -112,6 +147,8 @@ export default function Home() {
     podcasts?: string[];
     dateRange?: DateRange;
     groupBy?: GroupByOption;
+    customStartDate?: string;
+    customEndDate?: string;
   }) => {
     const url = new URL(window.location.href);
 
@@ -150,13 +187,33 @@ export default function Home() {
       url.searchParams.delete('groupBy');
     }
 
+    // Custom date bounds only matter for custom range
+    if (params.customStartDate !== undefined) {
+      if (params.dateRange === 'custom' && params.customStartDate) {
+        url.searchParams.set('startDate', params.customStartDate);
+      } else if (params.dateRange === 'custom') {
+        url.searchParams.delete('startDate');
+      }
+    }
+    if (params.customEndDate !== undefined) {
+      if (params.dateRange === 'custom' && params.customEndDate) {
+        url.searchParams.set('endDate', params.customEndDate);
+      } else if (params.dateRange === 'custom') {
+        url.searchParams.delete('endDate');
+      }
+    }
+
     // Update URL without triggering a Next.js re-render
     const newURL = url.pathname + (url.search ? url.search : '');
     window.history.replaceState(null, '', newURL);
   }, [enabledPodcastIds]);
 
-  // Rotate placeholder text every 5.5 seconds
+  // Rotate placeholder text every 5.5 seconds (paused when reduced motion is requested)
   useEffect(() => {
+    if (friendlyPlaceholders.length <= 1) return;
+    if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
     const interval = setInterval(() => {
       setPlaceholderIndex((prev) => (prev + 1) % friendlyPlaceholders.length);
     }, 5500);
@@ -189,13 +246,15 @@ export default function Home() {
   };
 
   const getSearchPlaceholder = () => {
-    if (selectedPodcasts.length === 0 || selectedPodcasts.length === podcasts.length) {
+    const enabledSelected = selectedPodcasts.filter(id => enabledPodcastIds.includes(id));
+    const isAll = enabledSelected.length === 0 || enabledSelected.length === enabledPodcastIds.length;
+    if (isAll) {
       return friendlyPlaceholders[placeholderIndex];
-    } else if (selectedPodcasts.length === 1) {
-      const podcast = podcasts.find(p => p.id === selectedPodcasts[0]);
+    } else if (enabledSelected.length === 1) {
+      const podcast = podcasts.find(p => p.id === enabledSelected[0]);
       return `Search ${podcast?.displayName}...`;
     } else {
-      return `Search ${selectedPodcasts.length} selected podcasts...`;
+      return `Search ${enabledSelected.length} selected podcasts...`;
     }
   };
 
@@ -207,8 +266,8 @@ export default function Home() {
     const savedPreferences = loadUserPreferences();
 
     // Set default to all enabled podcasts
-    const enabledPodcastIds = podcasts.filter(p => p.enabled).map(p => p.id);
-    let initialPodcasts = enabledPodcastIds;
+    const initialEnabledIds = podcasts.filter(p => p.enabled).map(p => p.id);
+    let initialPodcasts = initialEnabledIds;
 
     if (savedPreferences) {
       if (savedPreferences.selectedPodcasts) {
@@ -223,6 +282,8 @@ export default function Home() {
     const urlPodcasts = searchParams?.get('podcasts');
     const urlDateRange = searchParams?.get('dateRange') as DateRange;
     const urlGroupBy = searchParams?.get('groupBy') as GroupByOption;
+    const urlStartDate = searchParams?.get('startDate');
+    const urlEndDate = searchParams?.get('endDate');
 
     if (urlQuery) {
       setSearchQuery(urlQuery);
@@ -245,6 +306,9 @@ export default function Home() {
       setGroupBy(urlGroupBy);
     }
 
+    if (urlStartDate) setCustomStartDate(urlStartDate);
+    if (urlEndDate) setCustomEndDate(urlEndDate);
+
     setPreferencesLoaded(true);
   }, [searchParams, podcasts]);
 
@@ -259,12 +323,28 @@ export default function Home() {
   // Sync all filter state to the URL in one effect to avoid multiple history entries
   useEffect(() => {
     if (preferencesLoaded) {
-      updateURL({ query: searchQuery, podcasts: selectedPodcasts, dateRange, groupBy });
+      updateURL({
+        query: searchQuery,
+        podcasts: selectedPodcasts,
+        dateRange,
+        groupBy,
+        customStartDate,
+        customEndDate,
+      });
     }
-  }, [searchQuery, selectedPodcasts, dateRange, groupBy, preferencesLoaded, updateURL]);
+  }, [
+    searchQuery, selectedPodcasts, dateRange, groupBy,
+    customStartDate, customEndDate, preferencesLoaded, updateURL,
+  ]);
 
-  // Reusable search function
-  const performSearch = useCallback(async (query: string, pageNum: number = 1, append: boolean = false) => {
+  // Reusable search function. Always operates on an explicit snapshot so
+  // "Load more", retries, and filter changes stay tied to the right query.
+  const performSearch = useCallback(async (
+    snapshot: SearchSnapshot,
+    pageNum: number = 1,
+    append: boolean = false
+  ) => {
+    const query = snapshot.query.trim();
     if (!query) {
       setSearchResults([]);
       setTotalHits(0);
@@ -276,47 +356,65 @@ export default function Home() {
       return;
     }
 
+    const requestId = ++requestIdRef.current;
     if (append) {
       setIsLoadingMore(true);
     } else {
       setIsSearching(true);
+      setSearchError(null);
     }
-    setSearchError(null);
 
     try {
-      // If exactly one podcast is selected, pass it as podcast_id; otherwise search all
-      const enabledPodcastIds = podcasts.filter(p => p.enabled).map(p => p.id);
-      const enabledSelected = selectedPodcasts.filter(id => enabledPodcastIds.includes(id));
-      const podcast_id = enabledSelected.length === 1 ? enabledSelected[0] : undefined;
+      const enabledSelected = snapshot.selectedPodcasts.filter(
+        id => snapshot.enabledPodcastIds.includes(id)
+      );
+      const isAll = enabledSelected.length === 0 ||
+        enabledSelected.length === snapshot.enabledPodcastIds.length;
+      const podcast_scope: 'all' | 'single' | 'multi' = isAll
+        ? 'all'
+        : enabledSelected.length === 1
+          ? 'single'
+          : 'multi';
+      const podcastParam = isAll ? undefined : enabledSelected.join(',');
+      const podcast_filter = podcast_scope === 'single' ? enabledSelected[0] : null;
 
-      // Build query parameters for sorting and filtering
-      const searchParams = new URLSearchParams({
+      // Build query parameters for filtering
+      const requestParams = new URLSearchParams({
         q: query,
         limit: '20',
-        dateRange: dateRange,
+        dateRange: snapshot.dateRange,
         page: String(pageNum),
       });
 
-      if (podcast_id) searchParams.set('podcast_id', podcast_id);
+      if (podcastParam) requestParams.set('podcast_id', podcastParam);
 
       // Add custom date parameters if date range is custom
-      if (dateRange === 'custom' && customStartDate && customEndDate) {
-        searchParams.set('startDate', customStartDate);
-        searchParams.set('endDate', customEndDate);
+      if (snapshot.dateRange === 'custom') {
+        if (snapshot.customStartDate) requestParams.set('startDate', snapshot.customStartDate);
+        if (snapshot.customEndDate) requestParams.set('endDate', snapshot.customEndDate);
       }
 
-      const response = await fetch(`/api/search?${searchParams.toString()}`);
+      const response = await fetch(`/api/search?${requestParams.toString()}`);
       if (!response.ok) {
-        throw new Error('Search request failed');
+        const error = new Error('Search request failed') as SearchRequestError;
+        error.status = response.status;
+        throw error;
       }
       const results = await response.json();
+      if (requestId !== requestIdRef.current) return;
+
       const hits = results.hits as SearchHit[];
       const total = Number(results.estimatedTotalHits) || 0;
       if (append) {
         setSearchResults(prev => [...prev, ...hits]);
+        setCurrentPage(pageNum);
+        setTotalHits(total);
       } else {
         setSearchResults(hits);
         setCurrentPage(1);
+        setTotalHits(total);
+        setSubmittedQuery(query);
+        submittedQueryRef.current = query;
         setCorrectedQuery(results.correctedQuery ?? null);
         setIsRelaxed(Boolean(results.relaxed));
 
@@ -327,52 +425,163 @@ export default function Home() {
         trackSearch({
           query,
           result_count: total,
-          podcast_filter: podcast_id ?? null,
+          podcast_filter,
           top_podcast_ids: topPodcastIds,
           corrected: Boolean(results.correctedQuery),
+          podcast_scope,
+          date_range: snapshot.dateRange,
+          group_by: snapshot.groupBy,
         });
       }
-      setTotalHits(total);
     } catch (err) {
-      const errorState = getErrorState(err);
-      setSearchError(errorState);
+      if (requestId !== requestIdRef.current) return;
+      const { state, featureAction } = getErrorState(err, () => {
+        setRetryNonce((n) => n + 1);
+      });
+      trackFeature('search', featureAction);
       console.error('Search error:', err);
+      if (append) {
+        // Keep the results already on screen; just surface the failure in logs.
+        return;
+      }
+      setSearchError(state);
       setSearchResults([]);
       setTotalHits(0);
       setCorrectedQuery(null);
       setIsRelaxed(false);
     } finally {
-      setIsSearching(false);
-      setIsLoadingMore(false);
+      if (requestId === requestIdRef.current) {
+        setIsSearching(false);
+        setIsLoadingMore(false);
+      }
     }
-  }, [selectedPodcasts, podcasts, dateRange, customStartDate, customEndDate]);
+  }, []);
+
+  useEffect(() => {
+    if (retryNonce === 0) return;
+    const snapshot = lastSnapshotRef.current;
+    if (!snapshot) return;
+    void performSearch(snapshot, 1, false);
+  }, [retryNonce, performSearch]);
+
+  const buildSnapshot = useCallback((overrides: Partial<SearchSnapshot> = {}): SearchSnapshot => ({
+    query: overrides.query ?? searchQuery,
+    selectedPodcasts: overrides.selectedPodcasts ?? selectedPodcasts,
+    enabledPodcastIds: overrides.enabledPodcastIds ?? enabledPodcastIds,
+    dateRange: overrides.dateRange ?? dateRange,
+    customStartDate: overrides.customStartDate ?? customStartDate,
+    customEndDate: overrides.customEndDate ?? customEndDate,
+    groupBy: overrides.groupBy ?? groupBy,
+  }), [
+    searchQuery, selectedPodcasts, enabledPodcastIds,
+    dateRange, customStartDate, customEndDate, groupBy,
+  ]);
 
   // Search only on explicit submit (Enter key or form submit)
   const handleImmediateSearch = (query: string) => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      handleSearchClear();
+      return;
+    }
+    const snapshot = buildSnapshot({ query: trimmed });
+    lastSnapshotRef.current = snapshot;
     setHasSearched(true);
     setCurrentPage(1);
-    performSearch(query, 1, false);
+    setSearchError(null);
+    void performSearch(snapshot, 1, false);
   };
 
+  const handlePodcastSelectionChange = useCallback((next: string[]) => {
+    setSelectedPodcasts(next);
+  }, []);
+
+  const handleDateRangeChange = useCallback((next: DateRange) => {
+    setDateRange(next);
+  }, []);
+
+  const handleCustomDateChange = useCallback((startDate: string, endDate: string) => {
+    setCustomStartDate(startDate);
+    setCustomEndDate(endDate);
+  }, []);
+
+  const handleGroupByChange = useCallback((next: GroupByOption) => {
+    setGroupBy(next);
+  }, []);
+
+  // Any filter change after a search immediately re-runs the current query.
+  // React batches the state updates from modal apply, so this fires once with
+  // the final filter values.
+  const filterSignature = `${selectedPodcasts.join(',')}|${dateRange}|${customStartDate}|${customEndDate}`;
+  const prevFilterSignatureRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!preferencesLoaded) return;
+    if (prevFilterSignatureRef.current === null) {
+      prevFilterSignatureRef.current = filterSignature;
+      return;
+    }
+    if (prevFilterSignatureRef.current === filterSignature) return;
+    prevFilterSignatureRef.current = filterSignature;
+    if (!submittedQueryRef.current || !lastSnapshotRef.current) return;
+    const snapshot = buildSnapshot({ query: submittedQueryRef.current });
+    lastSnapshotRef.current = snapshot;
+    setHasSearched(true);
+    setSearchError(null);
+    void performSearch(snapshot, 1, false);
+  }, [filterSignature, preferencesLoaded, buildSnapshot, performSearch]);
+
   const handleLoadMore = useCallback(() => {
-    const nextPage = currentPage + 1;
-    setCurrentPage(nextPage);
-    performSearch(searchQuery, nextPage, true);
-  }, [currentPage, searchQuery, performSearch]);
+    const snapshot = lastSnapshotRef.current;
+    if (!snapshot) return;
+    trackFeature('search', 'load_more');
+    void performSearch(snapshot, currentPage + 1, true);
+  }, [currentPage, performSearch]);
+
+  const handleSearchClear = useCallback(() => {
+    requestIdRef.current += 1;
+    trackFeature('search', 'clear');
+    setSearchQuery('');
+    setSubmittedQuery('');
+    submittedQueryRef.current = '';
+    lastSnapshotRef.current = null;
+    setHasSearched(false);
+    setSearchResults([]);
+    setTotalHits(0);
+    setCurrentPage(1);
+    setSearchError(null);
+    setCorrectedQuery(null);
+    setIsRelaxed(false);
+    setIsSearching(false);
+    setIsLoadingMore(false);
+  }, []);
+
+  const handleSearchChange = useCallback((value: string) => {
+    if (!value && submittedQueryRef.current) {
+      handleSearchClear();
+      return;
+    }
+    setSearchQuery(value);
+  }, [handleSearchClear]);
 
   // Handle logo click to reset everything
   const handleLogoReset = () => {
+    requestIdRef.current += 1;
     // Reset search query
     setSearchQuery('');
+    setSubmittedQuery('');
+    submittedQueryRef.current = '';
+    lastSnapshotRef.current = null;
     setHasSearched(false);
 
     // Reset filters to defaults
     setDateRange('all');
     setGroupBy('none');
+    setCustomStartDate('');
+    setCustomEndDate('');
 
     // Reset selected podcasts to all enabled podcasts
-    const enabledPodcastIds = podcasts.filter(p => p.enabled).map(p => p.id);
-    setSelectedPodcasts(enabledPodcastIds);
+    const allIds = podcasts.filter(p => p.enabled).map(p => p.id);
+    setSelectedPodcasts(allIds);
 
     // Clear search results
     setSearchResults([]);
@@ -388,6 +597,8 @@ export default function Home() {
     router.replace('/', { scroll: false });
   };
 
+  const showResults = Boolean(searchQuery.trim() || submittedQuery);
+
   return (
     <div className="page-container">
       {/* Navigation Header */}
@@ -397,7 +608,12 @@ export default function Home() {
       <div className="content-container">
         <header className="text-center mb-8">
           <div className="mb-6 flex justify-center">
-            <div className="relative group cursor-pointer" onClick={handleLogoReset}>
+            <button
+              type="button"
+              onClick={handleLogoReset}
+              className="relative group cursor-pointer rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--bg-page)]"
+              aria-label="Reset search and go home"
+            >
               <Image
                 src="/title.png"
                 alt="palpal"
@@ -407,7 +623,7 @@ export default function Home() {
                 className="h-20 sm:h-24 md:h-28 drop-shadow-2xl"
                 style={{ width: 'auto', height: 'auto' }}
               />
-            </div>
+            </button>
           </div>
           {!searchQuery && (
             <p className="text-lg text-body max-w-xl mx-auto font-medium leading-relaxed mb-8">
@@ -420,7 +636,8 @@ export default function Home() {
           {/* Search Bar with integrated filters and podcast selector */}
           <SearchBar
             searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
+            onSearchChange={handleSearchChange}
+            onSearchClear={handleSearchClear}
             onSearchFocus={handleSearchFocus}
             onSearchBlur={handleSearchBlur}
             onSearch={handleImmediateSearch}
@@ -428,21 +645,20 @@ export default function Home() {
             className="mb-6"
             podcasts={podcasts}
             selectedPodcasts={selectedPodcasts}
-            onPodcastSelectionChange={setSelectedPodcasts}
+            onPodcastSelectionChange={handlePodcastSelectionChange}
             dateRange={dateRange}
-            onDateRangeChange={setDateRange}
-            onCustomDateChange={(startDate, endDate) => {
-              setCustomStartDate(startDate);
-              setCustomEndDate(endDate);
-            }}
+            onDateRangeChange={handleDateRangeChange}
+            customStartDate={customStartDate}
+            customEndDate={customEndDate}
+            onCustomDateChange={handleCustomDateChange}
             groupBy={groupBy}
-            onGroupByChange={setGroupBy}
+            onGroupByChange={handleGroupByChange}
           />
 
-          <div className={`transition-opacity duration-200 ${!searchQuery ? 'hidden' : ''}`}>
+          <div className={`transition-opacity duration-200 ${!showResults ? 'hidden' : ''}`}>
             <SearchResults
               key="search-results"
-              query={searchQuery || ''}
+              query={submittedQuery || searchQuery || ''}
               correctedQuery={correctedQuery}
               relaxed={isRelaxed}
               onSearchInstead={(query) => {

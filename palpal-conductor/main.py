@@ -23,6 +23,7 @@ import worker_status
 from db_migrations import run_migrations
 from auth import verify_admin_token, verify_worker_key
 from models import (
+    AnalyticsFeatureEvent,
     AnalyticsOpenEvent,
     AnalyticsSearchEvent,
     BulkActionRequest,
@@ -3126,7 +3127,7 @@ async def search(
               AND numnode(websearch_to_tsquery('english', $1)) > 0
               AND e.blacklisted = FALSE
               AND p.enabled = TRUE
-              AND ($2::text IS NULL OR tc.podcast_id = $2)
+              AND ($2::text IS NULL OR tc.podcast_id = ANY(string_to_array($2, ',')))
               AND ($5::date IS NULL OR tc.publication_date >= $5::date)
               AND ($6::date IS NULL OR tc.publication_date <= $6::date)
         """
@@ -3134,7 +3135,7 @@ async def search(
                   AND numnode(websearch_to_tsquery('english', $1)) > 0
                   AND e.blacklisted = FALSE
                   AND p.enabled = TRUE
-                  AND ($2::text IS NULL OR tc.podcast_id = $2)
+                  AND ($2::text IS NULL OR tc.podcast_id = ANY(string_to_array($2, ',')))
                   AND ($3::date IS NULL OR tc.publication_date >= $3::date)
                   AND ($4::date IS NULL OR tc.publication_date <= $4::date)
         """
@@ -3318,6 +3319,34 @@ async def ingest_analytics_search(
         podcast_filter=body.podcast_filter,
         top_podcast_ids=body.top_podcast_ids,
         corrected=body.corrected,
+        client_ip=_forwarded_client_ip(request),
+        podcast_scope=body.podcast_scope,
+        date_range=body.date_range,
+        group_by=body.group_by,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post(
+    "/analytics/feature",
+    tags=["analytics"],
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(verify_admin_token)],
+)
+async def ingest_analytics_feature(
+    body: AnalyticsFeatureEvent,
+    request: Request,
+):
+    """Record one allowlisted feature-usage event as a daily aggregate.
+
+    Unknown feature/action pairs are rejected. The client IP is used only for
+    the in-memory daily unique-visitor estimate and is never persisted.
+    """
+    if not analytics.is_allowed_feature_event(body.feature, body.action):
+        raise HTTPException(status_code=400, detail="Unknown feature event")
+    await analytics.record_feature(
+        feature=body.feature,
+        action=body.action,
         client_ip=_forwarded_client_ip(request),
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

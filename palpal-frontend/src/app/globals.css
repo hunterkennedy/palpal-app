@@ -78,19 +78,6 @@ code {
 }
 
 /* Page-specific Components */
-.page-title {
-  @apply text-4xl md:text-5xl font-bold mb-4;
-  background: linear-gradient(to right, var(--accent-primary), var(--accent-secondary));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-.page-subtitle {
-  @apply text-xl leading-relaxed;
-  color: var(--text-muted);
-}
-
 .section-card {
   @apply rounded-xl p-8 border;
   background: rgba(42, 42, 42, 0.3);
@@ -106,31 +93,6 @@ code {
   @apply leading-relaxed text-lg;
   color: var(--text-secondary);
 }
-
-.info-box {
-  @apply rounded-lg p-6 border space-y-4;
-  background: rgba(15, 15, 15, 0.5);
-  border-color: rgba(255, 255, 255, 0.05);
-}
-
-.bullet-point {
-  @apply w-2 h-2 rounded-full mt-2;
-  background: var(--accent-primary);
-}
-
-.highlight-card {
-  @apply rounded-xl p-8 border;
-  background: linear-gradient(to right, rgba(255, 107, 53, 0.1), rgba(255, 87, 34, 0.1));
-  border-color: rgba(255, 107, 53, 0.3);
-}
-
-.content-card {
-  @apply rounded-xl p-6 border transition-all duration-200;
-  background: rgba(42, 42, 42, 0.3);
-  border-color: rgba(255, 255, 255, 0.08);
-}
-
-/* .content-card:hover removed - no hover effects */
 
 .empty-state {
   @apply rounded-xl p-12 border text-center;
@@ -158,26 +120,10 @@ code {
   animation: slideUp 0.3s ease-out;
 }
 
-.modal-content-large {
-  @apply rounded-xl max-w-4xl w-full max-h-[90vh] overflow-hidden border shadow-2xl;
-  background: var(--surface-elevated);
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
 .modal-content-scroll {
   @apply overflow-y-auto;
   max-height: calc(85vh - 7rem);
 }
-
-.saved-chunk-card {
-  @apply rounded-xl p-5 border transition-all duration-200;
-  background: rgba(42, 42, 42, 0.8);
-  border-color: rgba(255, 255, 255, 0.05);
-}
-
-/* .saved-chunk-card:hover removed - no hover effects */
-
-/* .saved-chunk-card:hover .saved-chunk-title removed - no hover effects */
 
 .modal-header {
   @apply flex justify-between items-center p-6 border-b;
@@ -215,11 +161,6 @@ code {
   color: var(--accent-primary);
 }
 
-.modal-item-text {
-  @apply text-sm;
-  color: var(--text-secondary);
-}
-
 @keyframes slideUp {
   from {
     opacity: 0;
@@ -229,51 +170,6 @@ code {
     opacity: 1;
     transform: translateY(0);
   }
-}
-
-/* Social Link Components */
-.social-link {
-  color: var(--text-secondary);
-}
-
-.social-link:hover {
-  background: rgba(255, 255, 255, 0.05);
-}
-
-/* Social platform specific hover colors */
-.social-link:hover span[class*="hover:text-red-400"],
-.social-link:hover div[class*="hover:text-red-400"] {
-  color: #f87171 !important;
-}
-
-.social-link:hover span[class*="hover:text-orange-400"],
-.social-link:hover div[class*="hover:text-orange-400"] {
-  color: #fb923c !important;
-}
-
-.social-link:hover span[class*="hover:text-purple-400"],
-.social-link:hover div[class*="hover:text-purple-400"] {
-  color: #c084fc !important;
-}
-
-.social-link:hover span[class*="hover:text-blue-400"],
-.social-link:hover div[class*="hover:text-blue-400"] {
-  color: #60a5fa !important;
-}
-
-.social-link:hover span[class*="hover:text-green-400"],
-.social-link:hover div[class*="hover:text-green-400"] {
-  color: #4ade80 !important;
-}
-
-.social-link:hover span[class*="hover:text-green-700"],
-.social-link:hover div[class*="hover:text-green-700"] {
-  color: #15803d !important;
-}
-
-.social-link:hover span[class*="hover:text-gray-300"],
-.social-link:hover div[class*="hover:text-gray-300"] {
-  color: var(--text-primary) !important;
 }
 
 /* Design System Utility Classes */
@@ -447,83 +343,16 @@ a.card-secondary:hover, button.card-secondary:hover {
   @apply max-w-4xl mx-auto px-4 py-8;
 }
 
-/* Loading skeleton shimmer */
-@keyframes shimmer {
-  0% {
-    background-position: -200px 0;
-  }
-  100% {
-    background-position: calc(200px + 100%) 0;
-  }
-}
-
-.animate-shimmer {
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.2), transparent);
-  background-size: 200px 100%;
-  animation: shimmer 1.5s infinite;
-}
-
-/* Modal slide-up */
-@keyframes scaleIn {
-  0% {
-    opacity: 0;
-    transform: scale(0.9);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.animate-scaleIn {
-  animation: scaleIn 0.4s ease-out;
-}
-
 /* Accessibility: Respect user's motion preferences */
 @media (prefers-reduced-motion: reduce) {
-  .animate-scaleIn,
-  .animate-shimmer {
-    animation: none !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
-
-  .transition-all,
-  .transition-opacity,
-  .transition-transform,
-  .transition-colors {
-    transition: none !important;
-  }
-}
-
-/* Hide scrollbars for horizontal scroll */
-.scrollbar-hide {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-.scrollbar-hide::-webkit-scrollbar {
-  display: none;
-}
-
-/* Podcast Card Components */
-.podcast-card:hover .podcast-card-overlay {
-  background: rgba(0, 0, 0, 0.65);
-}
-
-.podcast-card:hover .podcast-card-info {
-  opacity: 1;
-}
-
-.podcast-card:hover .podcast-card-content {
-  opacity: 1;
-}
-
-/* Expand Collapse Button Components */
-.expand-collapse-btn:hover .expand-collapse-icon {
-  background: rgba(156, 163, 175, 0.9);
-}
-
-.expand-collapse-btn:hover .expand-collapse-text {
-  color: white;
 }
 
 /* Enhanced Pill Components */
@@ -552,17 +381,6 @@ a.card-secondary:hover, button.card-secondary:hover {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
 
-.pill-all-mode {
-  background: rgba(254, 133, 0, 0.08);
-  border: 1px solid rgba(254, 133, 0, 0.25);
-}
-
-.pill-all-mode:hover {
-  background: rgba(254, 133, 0, 0.12);
-  border-color: rgba(254, 133, 0, 0.4);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
-}
-
 /* Enhanced Search Bar */
 .search-bar-enhanced {
   background: var(--surface-primary);
@@ -583,6 +401,12 @@ a.card-secondary:hover, button.card-secondary:hover {
 /* Search input placeholder — use muted token for accessible contrast */
 .search-bar-enhanced input::placeholder {
   color: var(--text-muted);
+}
+
+/* We render our own clear button, so hide the browser's search cancel icon */
+.search-bar-enhanced input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  display: none;
 }
 
 /* Filter Dropdown Components — shared across SortFilter, DateRangeFilter, GroupByFilter, PodcastDropdown */
@@ -622,6 +446,26 @@ a.card-secondary:hover, button.card-secondary:hover {
   background: rgba(254, 133, 0, 0.2);
 }
 
-/* Saved Page Components */
-/* .saved-page-card:hover .saved-page-title removed - no hover effects */
 
+
+/* Danger button */
+.btn-danger {
+  @apply inline-block px-6 py-3 rounded-2xl font-medium transition-all duration-300 border;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.btn-danger:hover {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fecaca;
+}
+
+/* Consistent keyboard focus ring across custom controls. Form controls keep
+   their own focus styles (the search input sits inside an overflow-hidden
+   capsule, so a generic outline would get clipped into orange bars). */
+:where(a, button, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}

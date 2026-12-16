@@ -366,11 +366,38 @@ async def test_analytics_record_search_and_open(monkeypatch):
 
     # PII-like queries are counted but not persisted as query text.
     conn.execute_calls.clear()
+    conn.executemany_calls.clear()
     await analytics.record_search(
         query="email person@example.com", result_count=1, podcast_filter=None,
         top_podcast_ids=[], corrected=False, client_ip=None,
+        podcast_scope="multi", date_range="last_week", group_by="episode",
     )
     assert not any("analytics_query_daily" in sql for sql, _ in conn.execute_calls)
+    option_sql, option_args = conn.executemany_calls[-1]
+    assert "analytics_search_option_daily" in option_sql
+    assert ("multi" in {value for _, _, value in option_args})
+    by_dimension = {dimension: value for _, dimension, value in option_args}
+    assert by_dimension == {
+        "podcast_scope": "multi",
+        "date_range": "last_week",
+        "group_by": "episode",
+    }
+
+    # Feature events are allowlisted and stored as daily aggregates.
+    conn.execute_calls.clear()
+    ok_feature = await analytics.record_feature(
+        feature="save", action="save", client_ip="203.0.113.9",
+    )
+    assert ok_feature is True
+    feature_sql, feature_args = conn.execute_calls[-1]
+    assert "analytics_feature_daily" in feature_sql
+    assert feature_args[1:3] == ("save", "save")
+    assert await analytics.record_feature(
+        feature="save", action="not_allowed", client_ip="203.0.113.9",
+    ) is False
+    assert await analytics.record_feature(
+        feature="unknown", action="view", client_ip="203.0.113.9",
+    ) is False
 
 
 @pytest.mark.asyncio
@@ -397,6 +424,8 @@ async def test_analytics_purge_dashboard_and_disable(monkeypatch):
         "analytics_search_daily": 2,
         "analytics_podcast_daily": 2,
         "analytics_clip_daily": 2,
+        "analytics_feature_daily": 2,
+        "analytics_search_option_daily": 2,
     }
     monkeypatch.setattr(analytics, "reset_memory", lambda: None)
     all_deleted = await analytics.purge_all()
@@ -405,6 +434,8 @@ async def test_analytics_purge_dashboard_and_disable(monkeypatch):
         "analytics_query_daily": 2,
         "analytics_podcast_daily": 2,
         "analytics_clip_daily": 2,
+        "analytics_feature_daily": 2,
+        "analytics_search_option_daily": 2,
     }
 
     today = analytics.today()
@@ -433,8 +464,15 @@ async def test_analytics_purge_dashboard_and_disable(monkeypatch):
         "episode_title": "Ep", "start_formatted": "00:01", "text": "hello", "source_site": "youtube",
         "opens": 1, "last_opened": today,
     }]
+    feature_rows = [{
+        "feature": "save", "action": "save", "events": 4, "unique_visitor_days": 2,
+    }]
+    search_option_rows = [{
+        "dimension": "podcast_scope", "value": "single", "searches": 1,
+    }]
     dash_pool = FakePool(fetch_results=[
         daily_rows, query_rows, zero_rows, tuning_rows, podcast_rows, clip_rows,
+        feature_rows, search_option_rows,
     ])
     monkeypatch.setattr(analytics.db, "get_pool", lambda: dash_pool)
     data = await analytics.dashboard(days=7, min_query_count=1, limit=10)
@@ -447,4 +485,10 @@ async def test_analytics_purge_dashboard_and_disable(monkeypatch):
     assert data["tuning_queries"][0]["low_result_searches"] == 0
     assert data["review_candidates"][0]["podcast_id"] == "pal"
     assert data["top_clips"][0]["chunk_id"] == "c1"
+    assert data["features"] == [{
+        "feature": "save", "action": "save", "events": 4, "unique_visitor_days": 2,
+    }]
+    assert data["search_options"] == [{
+        "dimension": "podcast_scope", "value": "single", "searches": 1,
+    }]
     assert data["retention"] == {"query_days": 180, "aggregate_days": 730}

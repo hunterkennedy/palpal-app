@@ -1,4 +1,12 @@
-import { SocialLinkData } from '@/components/SocialLink';
+import type { ReactNode } from 'react';
+
+export interface SocialLinkData {
+  site: string;
+  title: string;
+  link: string;
+  icon: ReactNode;
+  hoverColor: string;
+}
 
 export interface PodcastSocialSection {
   title: string;

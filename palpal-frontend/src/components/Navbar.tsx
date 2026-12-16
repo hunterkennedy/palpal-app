@@ -21,19 +21,19 @@ export default function Navbar({ currentPage }: NavbarProps) {
       <nav className="flex items-center gap-1 md:gap-3">
         {/* Desktop Layout */}
         <div className="hidden md:flex items-center gap-3">
-          <Link href="/" className={`${getButtonClasses('search')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
+          <Link href="/" aria-current={currentPage === 'search' ? 'page' : undefined} className={`${getButtonClasses('search')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
             <Search className="w-4 h-4 mr-2" />
             Search
           </Link>
-          <Link href="/saved" className={`${getButtonClasses('saved')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
+          <Link href="/saved" aria-current={currentPage === 'saved' ? 'page' : undefined} className={`${getButtonClasses('saved')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
             <Heart className="w-4 h-4 mr-2" />
             Saved
           </Link>
-          <Link href="/watchlist" className={`${getButtonClasses('watchlist')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
+          <Link href="/watchlist" aria-current={currentPage === 'watchlist' ? 'page' : undefined} className={`${getButtonClasses('watchlist')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
             <Tv2 className="w-4 h-4 mr-2" />
             Watchlist
           </Link>
-          <Link href="/about" className={`${getButtonClasses('about')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
+          <Link href="/about" aria-current={currentPage === 'about' ? 'page' : undefined} className={`${getButtonClasses('about')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
             <Info className="w-4 h-4 mr-2" />
             About
           </Link>
@@ -51,16 +51,16 @@ export default function Navbar({ currentPage }: NavbarProps) {
 
         {/* Mobile Layout - Icon Only */}
         <div className="md:hidden flex items-center gap-1">
-          <Link href="/" className={`${getButtonClasses('search')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Search">
+          <Link href="/" aria-current={currentPage === 'search' ? 'page' : undefined} className={`${getButtonClasses('search')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Search">
             <Search className="w-4 h-4" />
           </Link>
-          <Link href="/saved" className={`${getButtonClasses('saved')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Saved">
+          <Link href="/saved" aria-current={currentPage === 'saved' ? 'page' : undefined} className={`${getButtonClasses('saved')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Saved">
             <Heart className="w-4 h-4" />
           </Link>
-          <Link href="/watchlist" className={`${getButtonClasses('watchlist')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Watchlist">
+          <Link href="/watchlist" aria-current={currentPage === 'watchlist' ? 'page' : undefined} className={`${getButtonClasses('watchlist')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Watchlist">
             <Tv2 className="w-4 h-4" />
           </Link>
-          <Link href="/about" className={`${getButtonClasses('about')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="About">
+          <Link href="/about" aria-current={currentPage === 'about' ? 'page' : undefined} className={`${getButtonClasses('about')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="About">
             <Info className="w-4 h-4" />
           </Link>
           <a

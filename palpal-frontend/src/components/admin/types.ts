@@ -321,6 +321,19 @@ export interface AnalyticsClip {
   last_opened?: string | null;
 }
 
+export interface AnalyticsFeatureUsage {
+  feature: string;
+  action: string;
+  events: number;
+  unique_visitor_days: number;
+}
+
+export interface AnalyticsSearchOption {
+  dimension: string;
+  value: string;
+  searches: number;
+}
+
 export interface AnalyticsData {
   timezone: string;
   range: { days: number; from: string; to: string };
@@ -333,6 +346,8 @@ export interface AnalyticsData {
   podcasts: AnalyticsPodcast[];
   top_clips: AnalyticsClip[];
   review_candidates: AnalyticsPodcast[];
+  features?: AnalyticsFeatureUsage[];
+  search_options?: AnalyticsSearchOption[];
 }
 
 export interface Overview {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { X, Check, RotateCcw } from 'lucide-react';
 import { DateRange } from './SearchFilters';
@@ -37,38 +37,84 @@ export default function FilterModal({
   groupBy,
   customStartDate = '',
   customEndDate = '',
-  onApplyFilters,
-  onCustomDateChange
+  onApplyFilters
 }: FilterModalProps) {
   // Local state for the modal (allows cancel functionality)
   const [localSelectedPodcasts, setLocalSelectedPodcasts] = useState<string[]>(selectedPodcasts);
   const [localDateRange, setLocalDateRange] = useState<DateRange>(dateRange);
   const [localGroupBy, setLocalGroupBy] = useState<GroupByOption>(groupBy);
 
-  // Custom date range state
+  // Custom date range state (kept local so Cancel discards edits)
   const [showCustomDateInputs, setShowCustomDateInputs] = useState(false);
+  const [localCustomStartDate, setLocalCustomStartDate] = useState(customStartDate);
+  const [localCustomEndDate, setLocalCustomEndDate] = useState(customEndDate);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const titleId = React.useId();
 
-  // Update local state when props change
+  // Update local state when props change / modal opens
   useEffect(() => {
+    if (!isOpen) return;
     setLocalSelectedPodcasts(selectedPodcasts);
     setLocalDateRange(dateRange);
     setLocalGroupBy(groupBy);
+    setLocalCustomStartDate(customStartDate);
+    setLocalCustomEndDate(customEndDate);
+    setShowCustomDateInputs(dateRange === 'custom');
+  }, [isOpen, selectedPodcasts, dateRange, groupBy, customStartDate, customEndDate]);
 
-    // Show custom inputs if date range is custom
-    if (dateRange === 'custom') {
-      setShowCustomDateInputs(true);
-    } else {
-      setShowCustomDateInputs(false);
-    }
-  }, [selectedPodcasts, dateRange, groupBy, customStartDate, customEndDate]);
+  // Body scroll lock, initial focus, focus trap and focus restore
+  useEffect(() => {
+    if (!isOpen) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    closeButtonRef.current?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      );
+      if (!focusable || focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previouslyFocused?.focus?.();
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   const handleApply = () => {
     onApplyFilters({
       selectedPodcasts: localSelectedPodcasts,
       dateRange: localDateRange,
       groupBy: localGroupBy,
-      customStartDate: customStartDate,
-      customEndDate: customEndDate
+      customStartDate: localCustomStartDate,
+      customEndDate: localCustomEndDate
     });
     onClose();
   };
@@ -79,6 +125,8 @@ export default function FilterModal({
     setLocalDateRange('all');
     setLocalGroupBy('none');
     setShowCustomDateInputs(false);
+    setLocalCustomStartDate('');
+    setLocalCustomEndDate('');
   };
 
   const togglePodcast = (podcastId: string) => {
@@ -120,6 +168,10 @@ export default function FilterModal({
 
       {/* Modal - positioned at bottom */}
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className="absolute bottom-0 left-0 right-0 w-full max-h-[85vh] rounded-t-2xl flex flex-col"
         style={{
           background: 'var(--surface-elevated)',
@@ -132,10 +184,13 @@ export default function FilterModal({
       >
         {/* Header */}
         <div className="modal-header">
-          <h2 className="modal-title">Filters</h2>
+          <h2 id={titleId} className="modal-title">Filters</h2>
           <button
+            ref={closeButtonRef}
+            type="button"
             onClick={onClose}
             className="modal-close-btn"
+            aria-label="Close filters"
           >
             <X className="w-5 h-5" />
           </button>
@@ -209,8 +264,8 @@ export default function FilterModal({
                       <label className="block text-xs mb-1" style={{ color: 'var(--text-muted)' }}>Start Date</label>
                       <input
                         type="date"
-                        value={customStartDate}
-                        onChange={(e) => onCustomDateChange?.(e.target.value, customEndDate)}
+                        value={localCustomStartDate}
+                        onChange={(e) => setLocalCustomStartDate(e.target.value)}
                         className="w-full px-3 py-2 rounded-lg border text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500"
                         style={{
                           background: 'rgba(255, 255, 255, 0.05)',
@@ -223,8 +278,8 @@ export default function FilterModal({
                       <label className="block text-xs mb-1" style={{ color: 'var(--text-muted)' }}>End Date</label>
                       <input
                         type="date"
-                        value={customEndDate}
-                        onChange={(e) => onCustomDateChange?.(customStartDate, e.target.value)}
+                        value={localCustomEndDate}
+                        onChange={(e) => setLocalCustomEndDate(e.target.value)}
                         className="w-full px-3 py-2 rounded-lg border text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500"
                         style={{
                           background: 'rgba(255, 255, 255, 0.05)',

@@ -6,8 +6,9 @@ import { getSavedChunks, unsaveChunk, clearSavedChunks, type SavedChunk } from '
 import ChunkNotes from '@/components/ChunkNotes';
 import ChunkContextView from '@/components/ChunkContextView';
 import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
-import { trackOpen } from '@/lib/analytics';
+import { trackFeature, trackOpen } from '@/lib/analytics';
 import { ConductorChunk } from '@/lib/conductor';
+import ConfirmDialog from '@/components/ConfirmDialog';
 
 interface ContextData {
   chunks: ConductorChunk[];
@@ -33,6 +34,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
   const [savedChunks, setSavedChunks] = useState<SavedChunk[]>([]);
   const [loading, setLoading] = useState(true);
   const [contextStates, setContextStates] = useState<Record<string, ChunkContextState>>({});
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   const getContextState = (chunkId: string): ChunkContextState =>
     contextStates[chunkId] ?? { expanded: false, loading: false, data: null, radius: 2, failed: false };
@@ -74,6 +76,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
     if (cur.expanded) {
       setContextStates(prev => ({ ...prev, [chunkId]: { ...cur, expanded: false } }));
     } else {
+      trackFeature('saved_page', 'context_open');
       setContextStates(prev => ({ ...prev, [chunkId]: { ...cur, expanded: true } }));
       if (!cur.data) fetchContext(chunkId, cur.radius);
     }
@@ -92,20 +95,30 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
     const chunks = getSavedChunks();
     setSavedChunks(chunks);
     setLoading(false);
+    trackFeature('saved_page', 'view');
+    const countAction = chunks.length === 0
+      ? 'count_0'
+      : chunks.length <= 10
+        ? 'count_1_10'
+        : chunks.length <= 50
+          ? 'count_11_50'
+          : 'count_51_plus';
+    trackFeature('saved_page', countAction);
   }, []);
 
   const handleUnsaveChunk = (chunkId: string) => {
+    trackFeature('save', 'unsave');
     unsaveChunk(chunkId);
     setSavedChunks(prev => prev.filter(chunk => chunk.id !== chunkId));
     onSaveStatusChange?.();
   };
 
   const handleClearAll = () => {
-    if (confirm('Are you sure you want to clear all saved chunks? This cannot be undone.')) {
-      clearSavedChunks();
-      setSavedChunks([]);
-      onSaveStatusChange?.();
-    }
+    trackFeature('saved_page', 'clear_all');
+    clearSavedChunks();
+    setSavedChunks([]);
+    onSaveStatusChange?.();
+    setShowClearConfirm(false);
   };
 
   const formatSavedDate = (timestamp: number) => {
@@ -141,7 +154,8 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
           </p>
           {savedChunks.length > 0 && (
             <button
-              onClick={handleClearAll}
+              type="button"
+              onClick={() => setShowClearConfirm(true)}
               className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 text-gray-200 hover:bg-red-500/10 hover:text-red-300 group"
             >
               <Trash2 className="w-4 h-4 " />
@@ -332,6 +346,15 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
           </section>
         )}
       </div>
+      <ConfirmDialog
+        open={showClearConfirm}
+        title="Clear all saved chunks?"
+        message="This removes every saved chunk and note stored in this browser. This cannot be undone."
+        confirmLabel="Clear all"
+        tone="danger"
+        onConfirm={handleClearAll}
+        onClose={() => setShowClearConfirm(false)}
+      />
     </div>
   );
 }

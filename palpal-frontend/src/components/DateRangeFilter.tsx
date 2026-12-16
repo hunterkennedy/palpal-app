@@ -32,8 +32,18 @@ export default function DateRangeFilter({
       }
     };
 
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsOpen(false);
+        setShowCustomInputs(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   // Sync showCustomInputs with dateRange prop
@@ -65,6 +75,10 @@ export default function DateRangeFilter({
   return (
     <div className={`relative ${className}`} ref={dropdownRef}>
       <button
+        type="button"
+        aria-label="Date range"
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
         onClick={() => setIsOpen(!isOpen)}
         className={`filter-trigger flex items-center gap-2 px-3 py-2 rounded-lg w-40 h-10 ${dateRange !== 'all' ? 'is-active' : ''}`}
       >

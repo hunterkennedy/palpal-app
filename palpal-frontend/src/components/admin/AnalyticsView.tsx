@@ -15,7 +15,9 @@ import type {
   AnalyticsClip,
   AnalyticsDailyPoint,
   AnalyticsData,
+  AnalyticsFeatureUsage,
   AnalyticsQuery,
+  AnalyticsSearchOption,
 } from './types';
 import {
   Button,
@@ -165,6 +167,115 @@ function QueryTable({
         </table>
       </div>
     </>
+  );
+}
+
+function SearchOptionUsage({
+  rows,
+  totalSearches,
+}: {
+  rows: AnalyticsSearchOption[];
+  totalSearches: number;
+}) {
+  const dimensions: Array<{ key: string; label: string }> = [
+    { key: 'podcast_scope', label: 'Podcast scope' },
+    { key: 'date_range', label: 'Date range' },
+    { key: 'group_by', label: 'Grouping' },
+  ];
+  if (!rows.length) {
+    return (
+      <EmptyState
+        title="No search filter data yet"
+        detail="Filter usage is recorded with new searches after this update."
+      />
+    );
+  }
+  return (
+    <div className="ac-grid ac-grid-3" style={{ alignItems: 'start' }}>
+      {dimensions.map((dimension) => {
+        const values = rows
+          .filter((row) => row.dimension === dimension.key)
+          .sort((a, b) => b.searches - a.searches);
+        return (
+          <div key={dimension.key}>
+            <div className="ac-tiny ac-subtle" style={{ marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+              {dimension.label}
+            </div>
+            {values.length ? (
+              <div className="ac-table-wrap">
+                <table className="ac-table">
+                  <thead>
+                    <tr>
+                      <th>Option</th>
+                      <th>Searches</th>
+                      <th>Share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {values.map((row) => (
+                      <tr key={`${row.dimension}:${row.value}`}>
+                        <td><span className="ac-row-title">{row.value}</span></td>
+                        <td className="ac-cell-mono">{fmtNumber(row.searches)}</td>
+                        <td className="ac-cell-mono">
+                          {totalSearches ? pct(row.searches / totalSearches) : '0%'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="ac-tiny ac-muted">No data</div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function FeatureUsageTable({
+  rows,
+  totalSearches,
+}: {
+  rows: AnalyticsFeatureUsage[];
+  totalSearches: number;
+}) {
+  if (!rows.length) {
+    return (
+      <EmptyState
+        title="No feature usage recorded yet"
+        detail="Feature events will appear here as visitors use the app."
+      />
+    );
+  }
+  return (
+    <div className="ac-table-wrap">
+      <table className="ac-table">
+        <thead>
+          <tr>
+            <th>Feature</th>
+            <th>Action</th>
+            <th>Events</th>
+            <th>Per 100 searches</th>
+            <th>Visitor-days</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={`${row.feature}:${row.action}`}>
+              <td><span className="ac-row-title">{row.feature}</span></td>
+              <td><span className="ac-cell-mono">{row.action}</span></td>
+              <td className="ac-cell-mono">{fmtNumber(row.events)}</td>
+              <td className="ac-cell-mono">
+                {totalSearches ? ((row.events / totalSearches) * 100).toFixed(1) : '—'}
+              </td>
+              <td className="ac-cell-mono">{fmtNumber(row.unique_visitor_days)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -427,6 +538,52 @@ export default function AnalyticsView({
             )
           }
         />
+      </section>
+
+      <section className="ac-card">
+        <div className="ac-card-header">
+          <span className="ac-card-header-icon"><BarChart3 size={15} /></span>
+          <h2>Search filter usage</h2>
+        </div>
+        <p className="ac-tiny ac-subtle" style={{ marginTop: -8, marginBottom: 12 }}>
+          Which search controls were used, as a share of all searches in this range. Counts begin with the
+          release that added filter instrumentation.
+        </p>
+        <SearchOptionUsage rows={data.search_options ?? []} totalSearches={totals.searches} />
+      </section>
+
+      <section className="ac-card">
+        <div className="ac-card-header">
+          <span className="ac-card-header-icon"><MousePointerClick size={15} /></span>
+          <h2>Feature usage</h2>
+          <div className="ac-card-actions">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Download size={12} />}
+              onClick={() =>
+                downloadCsv(
+                  `palpal-features-${days}d.csv`,
+                  ['feature', 'action', 'events', 'per_100_searches', 'visitor_days'],
+                  (data.features ?? []).map((row) => [
+                    row.feature,
+                    row.action,
+                    row.events,
+                    totals.searches ? Number(((row.events / totals.searches) * 100).toFixed(2)) : '',
+                    row.unique_visitor_days,
+                  ]),
+                )
+              }
+            >
+              CSV
+            </Button>
+          </div>
+        </div>
+        <p className="ac-tiny ac-subtle" style={{ marginTop: -8, marginBottom: 12 }}>
+          Fixed event counts only (no free text or identifiers). Visitor-days are approximate daily unique
+          visitors summed across days, the same way searcher-days work above.
+        </p>
+        <FeatureUsageTable rows={data.features ?? []} totalSearches={totals.searches} />
       </section>
 
       <section className="ac-card">

@@ -16,7 +16,7 @@ import sanitizeHtml from 'sanitize-html';
 import { SearchHit } from '@/types';
 import { PodcastConfig } from '@/types/podcast';
 import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
-import { trackOpen } from '@/lib/analytics';
+import { trackFeature, trackOpen } from '@/lib/analytics';
 import ChunkNotes from '@/components/ChunkNotes';
 import ChunkContextView from '@/components/ChunkContextView';
 import { ConductorChunk } from '@/lib/conductor';
@@ -31,8 +31,14 @@ const formatPublicationDate = (dateString?: string): string => {
   if (!dateString) return '';
   try {
     const date = new Date(dateString);
+    if (Number.isNaN(date.getTime())) return '';
     const now = new Date();
-    const diffDays = Math.ceil(Math.abs(now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
+    const diffMs = now.getTime() - date.getTime();
+    if (diffMs < 0) {
+      return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+    }
+    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+    if (diffDays === 0) return 'Today';
     if (diffDays === 1) return 'Yesterday';
     if (diffDays < 7) return `${diffDays} days ago`;
     if (diffDays < 30) {
@@ -77,12 +83,14 @@ export default function SearchResultCard({
   const [isExpanded, setIsExpanded] = useState(false);
   const [contextData, setContextData] = useState<ContextData | null>(null);
   const [isLoadingContext, setIsLoadingContext] = useState(false);
+  const [contextFailed, setContextFailed] = useState(false);
   const [radius, setRadius] = useState(2);
 
   const fetchContext = useCallback(
     async (r: number) => {
       if (!hit.id) return;
       setIsLoadingContext(true);
+      setContextFailed(false);
       try {
         const res = await fetch(`/api/chunks?chunkId=${encodeURIComponent(hit.id)}&radius=${r}`);
         if (!res.ok) throw new Error('Failed');
@@ -103,7 +111,8 @@ export default function SearchResultCard({
           return data;
         });
       } catch {
-        // context fetch failed silently; button stays available to retry
+        trackFeature('search', 'context_error');
+        setContextFailed(true);
       } finally {
         setIsLoadingContext(false);
       }
@@ -118,6 +127,7 @@ export default function SearchResultCard({
       setIsExpanded(false);
     } else {
       setIsExpanded(true);
+      trackFeature('search', 'context_open');
       if (!contextData) {
         fetchContext(radius);
       }
@@ -127,6 +137,7 @@ export default function SearchResultCard({
   const handleLoadMore = useCallback(() => {
     const newRadius = radius + 2;
     setRadius(newRadius);
+    trackFeature('search', 'context_load_more');
     fetchContext(newRadius);
   }, [radius, fetchContext]);
 
@@ -313,6 +324,21 @@ export default function SearchResultCard({
           style={{ borderColor: 'var(--border-primary)' }}
         >
           <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-muted)' }} />
+        </div>
+      )}
+      {isExpanded && !contextData && !isLoadingContext && contextFailed && (
+        <div
+          className="mt-4 border-t pt-4 flex flex-col sm:flex-row items-center justify-center gap-3 py-6 text-sm"
+          style={{ borderColor: 'var(--border-primary)', color: 'var(--text-muted)' }}
+        >
+          <span>Could not load episode context.</span>
+          <button
+            type="button"
+            onClick={() => fetchContext(radius)}
+            className="btn-secondary px-3 py-1.5 text-sm"
+          >
+            Retry
+          </button>
         </div>
       )}
     </article>
