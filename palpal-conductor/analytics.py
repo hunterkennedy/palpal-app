@@ -29,6 +29,7 @@ TIMEZONE_NAME = "America/Los_Angeles"
 TIMEZONE = ZoneInfo(TIMEZONE_NAME)
 MAX_QUERY_LENGTH = 200
 MAX_PODCAST_IDS = 10
+MAX_FILTER_PODCAST_IDS = 50
 
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _URL_RE = re.compile(r"(https?://|www\.)", re.IGNORECASE)
@@ -61,7 +62,7 @@ ALLOWED_FEATURE_ACTIONS: dict[str, tuple[str, ...]] = {
         "context_error",
     ),
     "save": ("save", "unsave"),
-    "notes": ("save",),
+    "notes": ("save", "delete"),
     "saved_page": (
         "view",
         "clear_all",
@@ -168,13 +169,13 @@ def _clean_id(value: str | None) -> str | None:
     return value
 
 
-def _clean_ids(values: list[str]) -> list[str]:
+def _clean_ids(values: list[str], *, limit: int = MAX_PODCAST_IDS) -> list[str]:
     cleaned: list[str] = []
     for value in values:
         cleaned_value = _clean_id(value)
         if cleaned_value and cleaned_value not in cleaned:
             cleaned.append(cleaned_value)
-        if len(cleaned) >= MAX_PODCAST_IDS:
+        if len(cleaned) >= limit:
             break
     return cleaned
 
@@ -248,7 +249,11 @@ async def record_search(
 
     store_queries = await pipeline_settings.get("analytics_store_queries", default=True)
     normalized_query = normalize_query(query) if store_queries else None
-    podcast_filter = _clean_id(podcast_filter)
+    # The search endpoint accepts a single podcast id or a comma-separated
+    # selection; credit every selected podcast's filtered_searches counter.
+    podcast_filters = _clean_ids(
+        (podcast_filter or "").split(","), limit=MAX_FILTER_PODCAST_IDS
+    )
     top_podcast_ids = _clean_ids(top_podcast_ids)
     search_options = {
         "podcast_scope": podcast_scope
@@ -309,8 +314,8 @@ async def record_search(
                     day, normalized_query, zero_result, corrected_flag, low_result,
                 )
 
-            if podcast_filter:
-                await conn.execute(
+            if podcast_filters:
+                await conn.executemany(
                     """
                     INSERT INTO analytics_podcast_daily
                         (day, podcast_id, filtered_searches)
@@ -318,7 +323,7 @@ async def record_search(
                     ON CONFLICT (day, podcast_id) DO UPDATE SET
                         filtered_searches = analytics_podcast_daily.filtered_searches + 1
                     """,
-                    day, podcast_filter,
+                    [(day, podcast_id) for podcast_id in podcast_filters],
                 )
 
             if top_podcast_ids:

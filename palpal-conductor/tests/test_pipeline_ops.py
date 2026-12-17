@@ -338,7 +338,7 @@ async def test_analytics_record_search_and_open(monkeypatch):
     ok = await analytics.record_search(
         query="  Hello   WORLD ",
         result_count=0,
-        podcast_filter="pal",
+        podcast_filter="pal,joe-box,pal",
         top_podcast_ids=["pal", "pal", "joe-box"],
         corrected=True,
         client_ip="203.0.113.9",
@@ -347,7 +347,11 @@ async def test_analytics_record_search_and_open(monkeypatch):
     sqls = [sql for sql, _ in conn.execute_calls]
     assert any("analytics_search_daily" in sql for sql in sqls)
     assert any("analytics_query_daily" in sql for sql in sqls)
-    assert any("analytics_podcast_daily" in sql for sql in sqls)
+    filtered_sql, filtered_args = next(
+        (sql, args) for sql, args in conn.executemany_calls if "filtered_searches" in sql
+    )
+    assert "analytics_podcast_daily" in filtered_sql
+    assert [podcast_id for _, podcast_id in filtered_args] == ["pal", "joe-box"]
     query_args = [args for sql, args in conn.execute_calls if "analytics_query_daily" in sql][0]
     assert query_args[1] == "hello world"
     assert query_args[2:5] == (1, 1, 0)  # zero_result, corrected, low_result (0 results)
@@ -395,6 +399,9 @@ async def test_analytics_record_search_and_open(monkeypatch):
     assert await analytics.record_feature(
         feature="save", action="not_allowed", client_ip="203.0.113.9",
     ) is False
+    assert await analytics.record_feature(
+        feature="notes", action="delete", client_ip="203.0.113.9",
+    ) is True
     assert await analytics.record_feature(
         feature="unknown", action="view", client_ip="203.0.113.9",
     ) is False

@@ -27,6 +27,12 @@ const PREFERENCES_COOKIE = 'palpal_preferences'; // legacy cookie (migrated on r
 const SAVED_CHUNKS_KEY = 'palpal_saved_chunks'; // localStorage key
 const SAVED_CHUNKS_COOKIE = 'palpal_saved_chunks'; // legacy cookie name (for migration)
 const COOKIE_EXPIRY_DAYS = 365; // 1 year
+export const MAX_SAVED_CHUNKS = 100;
+
+export interface SaveChunkResult {
+  stored: boolean;
+  evicted: SavedChunk | null;
+}
 
 /**
  * Set a cookie with expiration
@@ -168,7 +174,7 @@ export function saveChunk(chunk: {
   episode_id?: string;
   site?: string;
   notes?: string;
-}): void {
+}): SaveChunkResult {
   try {
     const savedChunks = getSavedChunks();
 
@@ -181,12 +187,18 @@ export function saveChunk(chunk: {
     const filtered = savedChunks.filter(saved => saved.id !== chunk.id);
     filtered.unshift(newChunk); // Add to beginning
 
-    // Keep only the most recent 100 chunks
-    const trimmed = filtered.slice(0, 100);
+    // Keep only the most recent MAX_SAVED_CHUNKS chunks. Re-saving an existing
+    // chunk doesn't evict anything because the duplicate is replaced above.
+    const evicted = filtered.length > MAX_SAVED_CHUNKS
+      ? filtered[MAX_SAVED_CHUNKS] ?? null
+      : null;
+    const trimmed = filtered.slice(0, MAX_SAVED_CHUNKS);
 
-    lsSet(SAVED_CHUNKS_KEY, JSON.stringify(trimmed));
+    const stored = lsSet(SAVED_CHUNKS_KEY, JSON.stringify(trimmed));
+    return { stored, evicted: stored ? evicted : null };
   } catch (error) {
     console.warn('Failed to save chunk:', error);
+    return { stored: false, evicted: null };
   }
 }
 
@@ -265,6 +277,10 @@ export function updateChunkNotes(chunkId: string, notes: string): void {
   } catch (error) {
     console.warn('Failed to update chunk notes:', error);
   }
+}
+
+export function deleteChunkNotes(chunkId: string): void {
+  updateChunkNotes(chunkId, '');
 }
 
 /**

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { Trash2, Clock, Play, BookmarkX, ChevronDown, Loader2 } from 'lucide-react';
-import { getSavedChunks, unsaveChunk, clearSavedChunks, type SavedChunk } from '@/lib/cookies';
+import { getSavedChunks, unsaveChunk, clearSavedChunks, MAX_SAVED_CHUNKS, type SavedChunk } from '@/lib/cookies';
 import ChunkNotes from '@/components/ChunkNotes';
 import ChunkContextView from '@/components/ChunkContextView';
 import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
@@ -150,7 +150,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
         </h1>
         <div className="flex items-center justify-between">
           <p className="text-xl text-body">
-            {savedChunks.length} saved chunk{savedChunks.length !== 1 ? 's' : ''} stored locally in your browser
+            {savedChunks.length} saved chunk{savedChunks.length !== 1 ? 's' : ''} stored only in this browser — not synced or backed up
           </p>
           {savedChunks.length > 0 && (
             <button
@@ -163,6 +163,11 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
             </button>
           )}
         </div>
+        {savedChunks.length >= MAX_SAVED_CHUNKS && (
+          <p className="mt-2 text-meta" role="note">
+            Saved limit reached ({MAX_SAVED_CHUNKS}). Saving another chunk will remove the oldest saved chunk.
+          </p>
+        )}
       </div>
 
       {/* Main Content */}
@@ -181,7 +186,8 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
               <h2 className="heading-secondary">No saved chunks yet</h2>
               <p className="text-body max-w-lg mx-auto">
                 Save your favorite podcast moments by clicking the "Save" button on search results.
-                They'll be stored locally in your browser for easy access.
+                They stay only in this browser and are not synced or backed up.{' '}
+                Up to {MAX_SAVED_CHUNKS} most recent saved chunks are kept.
               </p>
             </div>
           </section>

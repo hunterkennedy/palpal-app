@@ -1,10 +1,10 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { AlertTriangle, RefreshCw, ChevronDown } from 'lucide-react';
+import { AlertTriangle, RefreshCw, ChevronDown, X } from 'lucide-react';
 import Image from 'next/image';
 import { SearchHit, ErrorState } from '@/types';
-import { saveChunk, unsaveChunk, isChunkSaved } from '@/lib/cookies';
+import { saveChunk, unsaveChunk, isChunkSaved, MAX_SAVED_CHUNKS } from '@/lib/cookies';
 import { getWatchedVideoIds } from '@/lib/watchlist';
 import { SearchResultsSkeleton } from '@/components/LoadingSkeleton';
 import { PodcastConfig } from '@/types/podcast';
@@ -34,6 +34,7 @@ interface SearchResultsProps {
 export default function SearchResults({ query, correctedQuery, relaxed = false, onSearchInstead, results, totalHits, error, isSearching, hasSearched, isLoadingMore, hasMore, onLoadMore, refreshSaveStatus, groupBy = 'none', podcasts }: SearchResultsProps) {
   const [savedChunkIds, setSavedChunkIds] = useState<Set<string>>(new Set());
   const [watchedVideoIds, setWatchedVideoIds] = useState<Set<string>>(new Set());
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setWatchedVideoIds(getWatchedVideoIds());
@@ -94,7 +95,20 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
         site: hit.site,
       };
       trackFeature('save', 'save');
-      saveChunk(chunkData);
+      const result = saveChunk(chunkData);
+      if (!result.stored) {
+        setSaveNotice('Could not save this chunk — browser storage is unavailable or full.');
+        return;
+      }
+      if (result.evicted) {
+        setSaveNotice(
+          `Saved limit reached (${MAX_SAVED_CHUNKS}). The oldest saved chunk`
+          + (result.evicted.episode_title ? ` from “${result.evicted.episode_title}”` : '')
+          + ' was removed to make room.',
+        );
+      } else {
+        setSaveNotice(null);
+      }
       setSavedChunkIds(prev => {
         const next = new Set(prev).add(hit.id);
         return next;
@@ -220,6 +234,30 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
         {totalHits >= 1000 ? '1000+' : totalHits} result{totalHits !== 1 ? 's' : ''}
         {!correctedQuery && !relaxed && <> for &ldquo;{query}&rdquo;</>}
       </p>
+
+      {saveNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm"
+          style={{
+            backgroundColor: 'var(--surface-secondary)',
+            borderColor: 'var(--border-primary)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <span>{saveNotice}</span>
+          <button
+            type="button"
+            onClick={() => setSaveNotice(null)}
+            className="flex-shrink-0 p-0.5 rounded hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-orange-500"
+            style={{ color: 'var(--text-muted)' }}
+            aria-label="Dismiss saved limit warning"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       <div className="space-y-6">
         {Object.entries(groupedResults).map(([groupKey, hits]) => (

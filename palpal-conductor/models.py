@@ -95,7 +95,8 @@ class PodcastResult(BaseModel):
 class AnalyticsSearchEvent(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     result_count: int = Field(ge=0, le=1_000_000_000)
-    podcast_filter: Optional[str] = Field(default=None, max_length=100)
+    # Single podcast id or comma-separated selection from the search filter.
+    podcast_filter: Optional[str] = Field(default=None, max_length=6000)
     top_podcast_ids: list[str] = Field(default_factory=list, max_length=10)
     corrected: bool = False
     podcast_scope: Literal["all", "single", "multi"] = "all"

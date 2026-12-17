@@ -112,7 +112,7 @@ describe('analytics ingestion routes', () => {
     const search = await POST(jsonRequest(
       'https://palpal.example/api/analytics/search',
       {
-        query: ' hello <b>world</b> ', result_count: 2, podcast_filter: 'pal',
+        query: ' hello <b>world</b> ', result_count: 2, podcast_filter: 'pal,joe-box',
         top_podcast_ids: ['pal'], corrected: true,
       },
       { 'cf-connecting-ip': '203.0.113.7' },
@@ -124,7 +124,7 @@ describe('analytics ingestion routes', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer admin-secret');
     expect((init.headers as Record<string, string>)['X-Forwarded-For']).toBe('203.0.113.7');
     expect(JSON.parse(String(init.body))).toMatchObject({
-      query: 'hello world', result_count: 2, podcast_filter: 'pal', corrected: true,
+      query: 'hello world', result_count: 2, podcast_filter: 'pal,joe-box', corrected: true,
     });
     expect(init.cache).toBe('no-store');
 
@@ -201,6 +201,14 @@ describe('analytics ingestion routes', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer admin-secret');
     expect((init.headers as Record<string, string>)['X-Forwarded-For']).toBe('203.0.113.9');
     expect(JSON.parse(String(init.body))).toEqual({ feature: 'saved_page', action: 'view' });
+
+    const notes = await POST(jsonRequest(
+      'https://palpal.example/api/analytics/feature',
+      { feature: 'notes', action: 'delete' },
+      { 'cf-connecting-ip': '203.0.113.9' },
+    ));
+    expect(notes.status).toBe(204);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

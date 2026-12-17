@@ -410,7 +410,7 @@ async def test_analytics_search_and_open_ingestion(monkeypatch):
             json={
                 "query": "hello",
                 "result_count": 3,
-                "podcast_filter": "pal",
+                "podcast_filter": "pal,joe-box",
                 "top_podcast_ids": ["pal"],
                 "corrected": True,
                 "podcast_scope": "multi",
@@ -434,6 +434,7 @@ async def test_analytics_search_and_open_ingestion(monkeypatch):
     assert captured[0][0] == "search"
     assert captured[0][1]["query"] == "hello"
     assert captured[0][1]["result_count"] == 3
+    assert captured[0][1]["podcast_filter"] == "pal,joe-box"
     assert captured[0][1]["client_ip"] == "203.0.113.9"
     assert captured[1][0] == "open"
     assert captured[1][1]["podcast_id"] == "pal"

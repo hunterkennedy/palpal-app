@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Edit3, Save, X, FileText } from 'lucide-react';
-import { getChunkNotes, updateChunkNotes } from '@/lib/cookies';
+import { Edit3, Save, X, FileText, Trash2 } from 'lucide-react';
+import { deleteChunkNotes, getChunkNotes, updateChunkNotes } from '@/lib/cookies';
 import { trackFeature } from '@/lib/analytics';
+import ConfirmDialog from '@/components/ConfirmDialog';
 
 interface ChunkNotesProps {
   chunkId: string;
@@ -14,6 +15,7 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
   const [notes, setNotes] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [tempNotes, setTempNotes] = useState('');
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   useEffect(() => {
     const savedNotes = getChunkNotes(chunkId);
@@ -36,6 +38,15 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
   const handleCancel = () => {
     setTempNotes(notes);
     setIsEditing(false);
+  };
+
+  const handleDelete = () => {
+    trackFeature('notes', 'delete');
+    deleteChunkNotes(chunkId);
+    setNotes('');
+    setTempNotes('');
+    setIsEditing(false);
+    setShowDeleteConfirm(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -110,6 +121,26 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
             </button>
           </div>
         )}
+        {notes && !isEditing && (
+          <button
+            onClick={() => setShowDeleteConfirm(true)}
+            className="p-1 rounded transition-colors"
+            style={{ color: 'var(--text-muted)' }}
+            title="Delete note"
+            aria-label="Delete note"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        )}
+        <ConfirmDialog
+          open={showDeleteConfirm}
+          title="Delete this note?"
+          message="This removes the note saved in this browser. This cannot be undone."
+          confirmLabel="Delete note"
+          tone="danger"
+          onConfirm={handleDelete}
+          onClose={() => setShowDeleteConfirm(false)}
+        />
       </div>
     );
   }
@@ -149,20 +180,40 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
             )}
           </div>
 
-          <button
-            onClick={handleEdit}
-            className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors"
-            style={{
-              backgroundColor: 'var(--surface-secondary)',
-              color: 'var(--text-primary)',
-              border: '1px solid var(--border-primary)'
-            }}
-            onMouseOver={(e) => e.currentTarget.style.backgroundColor = 'var(--surface-elevated)'}
-            onMouseOut={(e) => e.currentTarget.style.backgroundColor = 'var(--surface-secondary)'}
-          >
-            <Edit3 className="w-4 h-4" />
-            {notes ? 'Edit Note' : 'Add Note'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleEdit}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors"
+              style={{
+                backgroundColor: 'var(--surface-secondary)',
+                color: 'var(--text-primary)',
+                border: '1px solid var(--border-primary)'
+              }}
+              onMouseOver={(e) => e.currentTarget.style.backgroundColor = 'var(--surface-elevated)'}
+              onMouseOut={(e) => e.currentTarget.style.backgroundColor = 'var(--surface-secondary)'}
+            >
+              <Edit3 className="w-4 h-4" />
+              {notes ? 'Edit Note' : 'Add Note'}
+            </button>
+            {notes && (
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(true)}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors"
+                style={{
+                  backgroundColor: 'var(--surface-secondary)',
+                  color: 'var(--text-muted)',
+                  border: '1px solid var(--border-primary)'
+                }}
+                onMouseOver={(e) => e.currentTarget.style.color = 'var(--error)'}
+                onMouseOut={(e) => e.currentTarget.style.color = 'var(--text-muted)'}
+                aria-label="Delete note"
+              >
+                <Trash2 className="w-4 h-4" />
+                Delete Note
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
@@ -190,7 +241,7 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
 
           <div className="flex items-center justify-between">
             <span className="text-xs" style={{ color: 'var(--text-subtle)' }}>
-              Press Ctrl+Enter to save, Esc to cancel
+              Note stays in this browser only. Press Ctrl+Enter to save, Esc to cancel.
             </span>
 
             <div className="flex items-center gap-2">
@@ -221,6 +272,15 @@ export default function ChunkNotes({ chunkId, isCompact = false }: ChunkNotesPro
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={showDeleteConfirm}
+        title="Delete this note?"
+        message="This removes the note saved in this browser. This cannot be undone."
+        confirmLabel="Delete note"
+        tone="danger"
+        onConfirm={handleDelete}
+        onClose={() => setShowDeleteConfirm(false)}
+      />
     </div>
   );
 }

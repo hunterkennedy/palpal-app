@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAdmin } from './AdminContext';
 import { api } from './api';
+import { useFocusTrap } from './useFocusTrap';
 import type { Episode, EpisodeDetail } from './types';
 import {
   Badge,
@@ -80,14 +81,9 @@ export default function EpisodeDrawer({
     };
   }, [episodeId, refreshKey]);
 
-  useEffect(() => {
-    if (!episodeId) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [episodeId, onClose]);
+  // Nested edit/merge modals take focus outside the drawer; the hook steps
+  // aside for keyboard handling while focus is outside its container.
+  const drawerRef = useFocusTrap<HTMLElement>(Boolean(episodeId), onClose);
 
   if (!episodeId) return null;
 
@@ -97,7 +93,7 @@ export default function EpisodeDrawer({
 
   return (
     <div className="ac-drawer-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="ac-drawer" role="dialog" aria-modal>
+      <aside ref={drawerRef} className="ac-drawer" role="dialog" aria-modal="true" tabIndex={-1}>
         <header className="ac-drawer-header">
           <div className="ac-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
             <div style={{ minWidth: 0 }}>

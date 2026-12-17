@@ -10,7 +10,8 @@ const ADMIN_KEY = process.env.CONDUCTOR_ADMIN_KEY;
 const searchEventSchema = z.object({
   query: z.string().min(1).max(500),
   result_count: z.number().int().min(0).max(1_000_000_000),
-  podcast_filter: z.string().max(100).nullable().optional().default(null),
+  // Single podcast id or comma-separated multi-podcast selection.
+  podcast_filter: z.string().max(6000).nullable().optional().default(null),
   top_podcast_ids: z.array(z.string().max(100)).max(10).optional().default([]),
   corrected: z.boolean().optional().default(false),
   podcast_scope: z.enum(['all', 'single', 'multi']).optional().default('all'),

@@ -376,7 +376,7 @@ export default function Home() {
           ? 'single'
           : 'multi';
       const podcastParam = isAll ? undefined : enabledSelected.join(',');
-      const podcast_filter = podcast_scope === 'single' ? enabledSelected[0] : null;
+      const podcast_filter = podcast_scope === 'all' ? null : enabledSelected.join(',');
 
       // Build query parameters for filtering
       const requestParams = new URLSearchParams({

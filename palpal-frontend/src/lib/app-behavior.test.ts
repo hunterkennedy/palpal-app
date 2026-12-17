@@ -113,6 +113,9 @@ describe('preferences and saved chips (localStorage + legacy cookie migration)',
 
     cookies.updateChunkNotes('c1', 'my note');
     expect(cookies.getChunkNotes('c1')).toBe('my note');
+    cookies.deleteChunkNotes('c1');
+    expect(cookies.getChunkNotes('c1')).toBe('');
+    cookies.updateChunkNotes('c1', 'another note');
     expect(cookies.getChunkNotes('missing')).toBe('');
 
     cookies.unsaveChunk('c1');
@@ -125,18 +128,31 @@ describe('preferences and saved chips (localStorage + legacy cookie migration)',
     expect(cookies.getSavedChunks().map(c => c.id)).toEqual(['c1']);
   });
 
-  it('caps saved chunks at 100 most recent', async () => {
+  it('caps saved chunks at 100 most recent and reports evictions', async () => {
     installBrowserMocks();
     const cookies = await import('./cookies');
+    const results = [];
     for (let i = 0; i < 105; i++) {
-      cookies.saveChunk({
+      results.push(cookies.saveChunk({
         id: `c-${i}`, text: 'x', episode_title: 'Ep', video_id: 'v',
         start_formatted: '00:00', podcast_name: 'PAL',
-      });
+      }));
     }
     expect(cookies.getSavedChunks()).toHaveLength(100);
     expect(cookies.getSavedChunks()[0].id).toBe('c-104');
     expect(cookies.getSavedChunks().some(c => c.id === 'c-0')).toBe(false);
+    expect(results[99]).toMatchObject({ stored: true, evicted: null });
+    expect(results[100].stored).toBe(true);
+    expect(results[100].evicted?.id).toBe('c-0');
+
+    // Re-saving an existing chunk at the cap replaces it without evicting.
+    const resave = cookies.saveChunk({
+      id: 'c-50', text: 'updated', episode_title: 'Ep', video_id: 'v',
+      start_formatted: '00:00', podcast_name: 'PAL',
+    });
+    expect(resave).toMatchObject({ stored: true, evicted: null });
+    expect(cookies.getSavedChunks()).toHaveLength(100);
+    expect(cookies.getSavedChunks().some(c => c.id === 'c-50')).toBe(true);
   });
 });
 

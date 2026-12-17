@@ -16,7 +16,7 @@ const FEATURE_ACTIONS = {
     'context_open', 'context_load_more', 'context_error',
   ],
   save: ['save', 'unsave'],
-  notes: ['save'],
+  notes: ['save', 'delete'],
   saved_page: [
     'view', 'clear_all', 'context_open',
     'count_0', 'count_1_10', 'count_11_50', 'count_51_plus',

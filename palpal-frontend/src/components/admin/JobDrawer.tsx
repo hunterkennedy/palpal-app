@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAdmin } from './AdminContext';
 import { api } from './api';
+import { useFocusTrap } from './useFocusTrap';
 import type { Job } from './types';
 import {
   Badge,
@@ -69,14 +70,7 @@ export default function JobDrawer({
     };
   }, [jobId, refreshKey]);
 
-  useEffect(() => {
-    if (!jobId) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [jobId, onClose]);
+  const drawerRef = useFocusTrap<HTMLElement>(Boolean(jobId), onClose);
 
   async function applyRebind() {
     if (!job?.source_id || !job.dry_run_result) return;
@@ -131,7 +125,7 @@ export default function JobDrawer({
 
   return (
     <div className="ac-drawer-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="ac-drawer" role="dialog" aria-modal>
+      <aside ref={drawerRef} className="ac-drawer" role="dialog" aria-modal="true" tabIndex={-1}>
         <header className="ac-drawer-header">
           <div className="ac-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
             <div style={{ minWidth: 0 }}>
