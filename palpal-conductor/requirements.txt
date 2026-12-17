@@ -2,7 +2,5 @@ fastapi==0.168.1
 uvicorn[standard]==0.57.0
 apscheduler==3.11.3
 asyncpg==0.32.0
-python-dotenv==1.2.4
 pydantic==2.14.4
-boto3==1.45.1
 snowballstemmer==3.0.1

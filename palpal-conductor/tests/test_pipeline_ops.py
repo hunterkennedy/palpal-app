@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+from urllib.error import HTTPError
 
 import pytest
 
@@ -132,6 +133,86 @@ def test_b2_disabled_and_key_helpers(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     with pytest.raises(RuntimeError):
         b2._enabled()
+
+
+def test_b2_sigv4_matches_reference_vectors():
+    now = datetime(2026, 12, 17, 0, 42, 31, tzinfo=timezone.utc)
+    url = "https://s3.us-west-004.backblazeb2.com/mybucket/transcripts/ep-123.json"
+    expected = {
+        ("PUT", b'{"hello":"world"}', "application/json"):
+            "AWS4-HMAC-SHA256 Credential=keyid123/20261217/us-west-004/s3/aws4_request, "
+            "SignedHeaders=content-type;host;x-amz-date, "
+            "Signature=dc10aaf182fe338b26feaa63e90c9ac27f095ab335760ad24e2f84f3a2e1b9c5",
+        ("GET", b"", None):
+            "AWS4-HMAC-SHA256 Credential=keyid123/20261217/us-west-004/s3/aws4_request, "
+            "SignedHeaders=host;x-amz-date, "
+            "Signature=d3a5ff6fc92d24ccb5e9e46ebd8d461be7bfe13efdc674bd3e95d976c22c8711",
+        ("DELETE", b"", None):
+            "AWS4-HMAC-SHA256 Credential=keyid123/20261217/us-west-004/s3/aws4_request, "
+            "SignedHeaders=host;x-amz-date, "
+            "Signature=7d3e85f8d028300a5bede4b7e9a19da8da8b1a25d401366e0d83baa0a8b2f8f9",
+    }
+    for (method, payload, content_type), authorization in expected.items():
+        headers = {"Content-Type": content_type} if content_type else {}
+        signed = b2._sign_request(
+            method, url, headers, payload,
+            now=now, access_key="keyid123", secret_key="appkey456", region="us-west-004",
+        )
+        assert signed["Authorization"] == authorization
+        assert signed["Host"] == "s3.us-west-004.backblazeb2.com"
+        assert signed["X-Amz-Date"] == "20261217T004231Z"
+
+
+@pytest.mark.asyncio
+async def test_b2_http_operations_and_missing_objects(monkeypatch):
+    monkeypatch.delenv("B2_DISABLED", raising=False)
+    monkeypatch.setenv("B2_ENDPOINT_URL", "https://s3.us-west-004.backblazeb2.com")
+    monkeypatch.setenv("B2_KEY_ID", "keyid123")
+    monkeypatch.setenv("B2_APP_KEY", "appkey456")
+    monkeypatch.setenv("B2_BUCKET", "mybucket")
+
+    class FakeResponse:
+        status = 200
+
+        def __init__(self, data: bytes):
+            self._data = data
+
+        def read(self) -> bytes:
+            return self._data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request)
+        if request.get_method() == "GET":
+            return FakeResponse(b'{"segments": ["ok"]}')
+        return FakeResponse(b"")
+
+    monkeypatch.setattr(b2, "urlopen", fake_urlopen)
+    await b2.upload_transcript("ep-1", {"segments": ["ok"]})
+    assert calls[-1].get_method() == "PUT"
+    assert calls[-1].full_url == "https://s3.us-west-004.backblazeb2.com/mybucket/transcripts/ep-1.json"
+    assert calls[-1].headers["Authorization"].startswith("AWS4-HMAC-SHA256 ")
+    assert calls[-1].headers["Content-type"] == "application/json"
+
+    assert await b2.download_transcript("ep-1") == {"segments": ["ok"]}
+    assert calls[-1].get_method() == "GET"
+
+    await b2.delete_transcript("ep-1")
+    assert calls[-1].get_method() == "DELETE"
+
+    def missing(request, timeout=None):
+        raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(b2, "urlopen", missing)
+    assert await b2.download_transcript("missing") is None
+    await b2.delete_transcript("missing")
 
 
 def test_source_rebind_pure_helpers():
