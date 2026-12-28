@@ -28,12 +28,14 @@ def chunk_segments(segments: list[dict], target_words: int = 50) -> list[list[di
                 continue
             duration = (seg["end"] - seg["start"]) / len(seg_text_words)
             for i, w in enumerate(seg_text_words):
-                words.append({
-                    "word": w,
-                    "start": seg["start"] + i * duration,
-                    "end": seg["start"] + (i + 1) * duration,
-                    "probability": 1.0,
-                })
+                words.append(
+                    {
+                        "word": w,
+                        "start": seg["start"] + i * duration,
+                        "end": seg["start"] + (i + 1) * duration,
+                        "probability": 1.0,
+                    }
+                )
 
     if not words:
         return []
@@ -74,10 +76,7 @@ async def _episode_word_frequency_stats(conn, episode_id: str) -> dict[str, tupl
         """,
         episode_id,
     )
-    return {
-        row["word"]: (int(row["ndoc"]), int(row["nentry"]))
-        for row in rows
-    }
+    return {row["word"]: (int(row["ndoc"]), int(row["nentry"])) for row in rows}
 
 
 async def _apply_word_frequency_delta(
@@ -113,7 +112,9 @@ async def _apply_word_frequency_delta(
         ) d
         WHERE wf.word = d.word
         """,
-        words, ndocs, nentries,
+        words,
+        ndocs,
+        nentries,
     )
     await conn.execute(
         """
@@ -124,7 +125,9 @@ async def _apply_word_frequency_delta(
         ORDER BY d.word
         ON CONFLICT (word) DO NOTHING
         """,
-        words, ndocs, nentries,
+        words,
+        ndocs,
+        nentries,
     )
     await conn.execute(
         """
@@ -184,36 +187,47 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
 
     await upload_transcript(episode_id, transcript)
 
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            old_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)
+    async with pool.acquire() as conn, conn.transaction():
+        old_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)
 
-            await conn.execute(
-                "DELETE FROM transcript_chunks WHERE episode_id = $1::uuid",
-                episode_id,
+        await conn.execute(
+            "DELETE FROM transcript_chunks WHERE episode_id = $1::uuid",
+            episode_id,
+        )
+
+        insert_rows = []
+        for chunk_index, chunk_words in enumerate(chunks):
+            text = " ".join(w["word"].strip() for w in chunk_words)
+            start_time = float(chunk_words[0]["start"])
+            end_time = float(chunk_words[-1]["end"])
+            duration = end_time - start_time
+            start_formatted = format_timestamp(start_time)
+            start_minutes = start_time / 60
+            word_count = len(chunk_words)
+            insert_rows.append(
+                (
+                    episode_id,
+                    chunk_index,
+                    text,
+                    word_count,
+                    start_time,
+                    end_time,
+                    duration,
+                    start_formatted,
+                    start_minutes,
+                    podcast_id,
+                    podcast_name,
+                    source_name,
+                    site,
+                    episode_title,
+                    video_id,
+                    publication_date,
+                )
             )
 
-            insert_rows = []
-            for chunk_index, chunk_words in enumerate(chunks):
-                text = " ".join(w["word"].strip() for w in chunk_words)
-                start_time = float(chunk_words[0]["start"])
-                end_time = float(chunk_words[-1]["end"])
-                duration = end_time - start_time
-                start_formatted = format_timestamp(start_time)
-                start_minutes = start_time / 60
-                word_count = len(chunk_words)
-                insert_rows.append((
-                    episode_id, chunk_index,
-                    text, word_count,
-                    start_time, end_time, duration,
-                    start_formatted, start_minutes,
-                    podcast_id, podcast_name, source_name, site,
-                    episode_title, video_id, publication_date,
-                ))
-
-            if insert_rows:
-                await conn.executemany(
-                    """
+        if insert_rows:
+            await conn.executemany(
+                """
                     INSERT INTO transcript_chunks (
                         episode_id, chunk_index,
                         text, word_count,
@@ -230,24 +244,21 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
                         $14, $15, $16::date
                     )
                     """,
-                    insert_rows,
-                )
+                insert_rows,
+            )
 
-            new_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)
-            await _apply_word_frequency_delta(conn, old_frequency_stats, new_frequency_stats)
+        new_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)
+        await _apply_word_frequency_delta(conn, old_frequency_stats, new_frequency_stats)
 
-    logger.info(
-        f"Episode {episode_id}: inserted {len(chunks)} transcript chunks"
-    )
+    logger.info(f"Episode {episode_id}: inserted {len(chunks)} transcript chunks")
 
 
 async def refresh_word_frequencies() -> None:
     """Full rebuild of word_frequencies (maintenance/fallback; normal processing is incremental)."""
     pool = db.get_pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            await conn.execute("TRUNCATE word_frequencies")
-            await conn.execute("""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("TRUNCATE word_frequencies")
+        await conn.execute("""
                 INSERT INTO word_frequencies (word, ndoc, nentry)
                 SELECT word, ndoc, nentry
                 FROM ts_stat('SELECT search_vector FROM transcript_chunks')

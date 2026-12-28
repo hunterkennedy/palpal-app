@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 import asyncpg
 import pytest
+from starlette.requests import Request
 
 import db
 import db_migrations
@@ -34,11 +35,7 @@ def _validated_test_dsn() -> str:
     assert TEST_DATABASE_URL
     parsed = urlparse(TEST_DATABASE_URL)
     db_name = parsed.path.lstrip("/").split("/", 1)[0]
-    is_test_name = (
-        db_name == "test"
-        or db_name.endswith("_test")
-        or db_name.startswith("test_")
-    )
+    is_test_name = db_name == "test" or db_name.endswith("_test") or db_name.startswith("test_")
     if (
         not db_name
         or db_name in {"palpal", "postgres", "template0", "template1"}
@@ -99,9 +96,7 @@ async def pool(migrated_database):
         await db.close_pool()
 
 
-def _make_json_request(path: str, payload: dict) -> object:
-    from starlette.requests import Request
-
+def _make_json_request(path: str, payload: dict) -> Request:
     body = json.dumps(payload).encode("utf-8")
     delivered = False
 
@@ -134,8 +129,7 @@ async def test_migrations_record_checksums_and_rerun_is_idempotent(pool):
     migration_files = sorted(db_migrations.MIGRATIONS_DIR.glob("*.sql"))
     assert len(migration_files) >= 53
     expected_checksums = {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in migration_files
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in migration_files
     }
 
     rows = await pool.fetch("SELECT name, checksum FROM schema_migrations ORDER BY name")
@@ -146,9 +140,7 @@ async def test_migrations_record_checksums_and_rerun_is_idempotent(pool):
 
     count = await pool.fetchval("SELECT count(*) FROM schema_migrations")
     assert count == len(expected_checksums)
-    rows_after = await pool.fetch(
-        "SELECT name, checksum FROM schema_migrations ORDER BY name"
-    )
+    rows_after = await pool.fetch("SELECT name, checksum FROM schema_migrations ORDER BY name")
     assert {row["name"]: row["checksum"] for row in rows_after} == expected_checksums
 
 
@@ -244,8 +236,7 @@ async def test_migration_053_columns_and_indexes_exist(pool):
 @pytest.mark.asyncio
 async def test_jobs_lifecycle_trigger_tracks_attempts_and_finished_at(pool):
     job_id = await pool.fetchval(
-        "INSERT INTO jobs (kind, payload) VALUES ('discover', '{}'::jsonb) "
-        "RETURNING id::text"
+        "INSERT INTO jobs (kind, payload) VALUES ('discover', '{}'::jsonb) RETURNING id::text"
     )
 
     row = await pool.fetchrow(
@@ -260,8 +251,7 @@ async def test_jobs_lifecycle_trigger_tracks_attempts_and_finished_at(pool):
     assert row["finished_at"] is None
 
     await pool.execute(
-        "UPDATE jobs SET status = 'claimed', claimed_by_worker = 'worker-1' "
-        "WHERE id = $1::uuid",
+        "UPDATE jobs SET status = 'claimed', claimed_by_worker = 'worker-1' WHERE id = $1::uuid",
         job_id,
     )
     row = await pool.fetchrow(
@@ -276,14 +266,12 @@ async def test_jobs_lifecycle_trigger_tracks_attempts_and_finished_at(pool):
     assert row["finished_at"] is None
 
     await pool.execute(
-        "UPDATE jobs SET progress = $1::jsonb, progress_at = now() "
-        "WHERE id = $2::uuid",
+        "UPDATE jobs SET progress = $1::jsonb, progress_at = now() WHERE id = $2::uuid",
         {"stage": "working"},
         job_id,
     )
     await pool.execute(
-        "UPDATE jobs SET status = 'completed', result = $1::jsonb "
-        "WHERE id = $2::uuid",
+        "UPDATE jobs SET status = 'completed', result = $1::jsonb WHERE id = $2::uuid",
         {"ok": True},
         job_id,
     )
@@ -312,13 +300,11 @@ async def test_jobs_lifecycle_trigger_tracks_attempts_and_finished_at(pool):
     assert row["finished_at"] is None
 
     await pool.execute(
-        "UPDATE jobs SET status = 'claimed', claimed_by_worker = 'worker-2' "
-        "WHERE id = $1::uuid",
+        "UPDATE jobs SET status = 'claimed', claimed_by_worker = 'worker-2' WHERE id = $1::uuid",
         job_id,
     )
     row = await pool.fetchrow(
-        "SELECT status, attempts, progress, progress_at FROM jobs "
-        "WHERE id = $1::uuid",
+        "SELECT status, attempts, progress, progress_at FROM jobs WHERE id = $1::uuid",
         job_id,
     )
     assert row["status"] == "claimed"
@@ -342,9 +328,7 @@ async def test_jobs_lifecycle_trigger_tracks_attempts_and_finished_at(pool):
 async def test_worker_claim_and_complete_lifecycle(pool):
     import main
 
-    source_id = await pool.fetchval(
-        "SELECT id::text FROM sources ORDER BY created_at, id LIMIT 1"
-    )
+    source_id = await pool.fetchval("SELECT id::text FROM sources ORDER BY created_at, id LIMIT 1")
     assert source_id
     payload = {
         "source_id": source_id,
@@ -445,8 +429,7 @@ async def test_worker_self_reclaim_and_max_attempts(pool, monkeypatch):
 
     monkeypatch.setenv("JOB_MAX_ATTEMPTS", "3")
     job_id = await pool.fetchval(
-        "INSERT INTO jobs (kind, payload) VALUES ('discover', $1::jsonb) "
-        "RETURNING id::text",
+        "INSERT INTO jobs (kind, payload) VALUES ('discover', $1::jsonb) RETURNING id::text",
         {"test": "self-reclaim"},
     )
 
@@ -471,8 +454,7 @@ async def test_worker_self_reclaim_and_max_attempts(pool, monkeypatch):
     )
     assert second["id"] == job_id
     row = await pool.fetchrow(
-        "SELECT status, attempts, claimed_by_worker, finished_at FROM jobs "
-        "WHERE id = $1::uuid",
+        "SELECT status, attempts, claimed_by_worker, finished_at FROM jobs WHERE id = $1::uuid",
         job_id,
     )
     assert row["status"] == "claimed"
@@ -492,8 +474,7 @@ async def test_worker_self_reclaim_and_max_attempts(pool, monkeypatch):
     )
     assert third.status_code == 204
     row = await pool.fetchrow(
-        "SELECT status, attempts, error_type, finished_at FROM jobs "
-        "WHERE id = $1::uuid",
+        "SELECT status, attempts, error_type, finished_at FROM jobs WHERE id = $1::uuid",
         job_id,
     )
     assert row["status"] == "failed"
@@ -509,8 +490,7 @@ async def test_pipeline_reclaim_stuck_jobs_requeues_and_fails_exhausted(pool, mo
     monkeypatch.setenv("JOB_MAX_ATTEMPTS", "3")
 
     stuck_id = await pool.fetchval(
-        "INSERT INTO jobs (kind, payload) VALUES ('discover', $1::jsonb) "
-        "RETURNING id::text",
+        "INSERT INTO jobs (kind, payload) VALUES ('discover', $1::jsonb) RETURNING id::text",
         {"test": "stuck"},
     )
     await pool.execute(
@@ -525,8 +505,7 @@ async def test_pipeline_reclaim_stuck_jobs_requeues_and_fails_exhausted(pool, mo
     )
 
     exhausted_id = await pool.fetchval(
-        "INSERT INTO jobs (kind, payload) VALUES ('discover', $1::jsonb) "
-        "RETURNING id::text",
+        "INSERT INTO jobs (kind, payload) VALUES ('discover', $1::jsonb) RETURNING id::text",
         {"test": "exhausted"},
     )
     await pool.execute(
@@ -545,8 +524,7 @@ async def test_pipeline_reclaim_stuck_jobs_requeues_and_fails_exhausted(pool, mo
     )
 
     active_id = await pool.fetchval(
-        "INSERT INTO jobs (kind, payload) VALUES ('discover', $1::jsonb) "
-        "RETURNING id::text",
+        "INSERT INTO jobs (kind, payload) VALUES ('discover', $1::jsonb) RETURNING id::text",
         {"test": "active"},
     )
     await pool.execute(
@@ -601,9 +579,7 @@ async def test_pipeline_reclaim_stuck_jobs_requeues_and_fails_exhausted(pool, mo
 async def test_fts_triggers_and_boundary_context_search(pool):
     from search_utils import parse_query
 
-    source_id = await pool.fetchval(
-        "SELECT id::text FROM sources ORDER BY created_at, id LIMIT 1"
-    )
+    source_id = await pool.fetchval("SELECT id::text FROM sources ORDER BY created_at, id LIMIT 1")
     assert source_id
     episode_id = await pool.fetchval(
         """
@@ -616,10 +592,7 @@ async def test_fts_triggers_and_boundary_context_search(pool):
         "Harbor Mystery Episode",
         date(2026, 1, 15),
     )
-    chunk_text_0 = (
-        "The lighthouse keeper said there's multiple marshmallows "
-        "near the blue peanut"
-    )
+    chunk_text_0 = "The lighthouse keeper said there's multiple marshmallows near the blue peanut"
     chunk_text_1 = "yeah everyone agreed the peanut gallery was loud today"
 
     async def insert_chunk(chunk_index: int, text: str, word_count: int):

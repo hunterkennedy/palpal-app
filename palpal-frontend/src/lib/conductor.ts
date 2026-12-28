@@ -1,4 +1,11 @@
 import 'server-only';
+import { CACHE_TAGS } from '@/lib/cacheTags';
+import {
+  conductorChunksResponseSchema,
+  conductorHealthSchema,
+  conductorPodcastsResponseSchema,
+  conductorSearchResponseSchema,
+} from '@/lib/conductorSchemas';
 
 /**
  * Server-side fetch wrapper for palpal-conductor API.
@@ -65,14 +72,16 @@ export async function searchChunks(params: ConductorSearchParams, clientIp?: str
   if (clientIp) headers['X-Forwarded-For'] = clientIp;
 
   const res = await fetch(`${getConductorUrl()}/search?${qs.toString()}`, {
-    next: { revalidate: 300 },
+    next: { revalidate: 300, tags: [CACHE_TAGS.search] },
     headers,
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) {
     throw new Error(`Conductor /search error: ${res.status}`);
   }
-  return res.json();
+  const parsed = conductorSearchResponseSchema.safeParse(await res.json());
+  if (!parsed.success) throw new Error('Conductor /search returned an invalid response');
+  return parsed.data;
 }
 
 export interface ConductorChunksResponse {
@@ -84,13 +93,15 @@ export interface ConductorChunksResponse {
 export async function getChunks(chunkId: string, radius: number): Promise<ConductorChunksResponse> {
   const qs = new URLSearchParams({ chunk_id: chunkId, radius: String(radius) });
   const res = await fetch(`${getConductorUrl()}/chunks?${qs.toString()}`, {
-    next: { revalidate: 3600 },
+    next: { revalidate: 3600, tags: [CACHE_TAGS.chunks] },
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) {
     throw new Error(`Conductor /chunks error: ${res.status}`);
   }
-  return res.json();
+  const parsed = conductorChunksResponseSchema.safeParse(await res.json());
+  if (!parsed.success) throw new Error('Conductor /chunks returned an invalid response');
+  return parsed.data;
 }
 
 export async function checkHealth(): Promise<{ status: string }> {
@@ -98,7 +109,9 @@ export async function checkHealth(): Promise<{ status: string }> {
   if (!res.ok) {
     throw new Error(`Conductor /health error: ${res.status}`);
   }
-  return res.json();
+  const parsed = conductorHealthSchema.safeParse(await res.json());
+  if (!parsed.success) throw new Error('Conductor /health returned an invalid response');
+  return parsed.data;
 }
 
 export interface ConductorPodcast {
@@ -116,9 +129,11 @@ export interface ConductorPodcast {
 
 export async function getPodcasts(): Promise<ConductorPodcast[]> {
   const res = await fetch(`${getConductorUrl()}/podcasts`, {
-    next: { revalidate: 3600 },
+    next: { revalidate: 3600, tags: [CACHE_TAGS.podcasts] },
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) throw new Error(`Conductor /podcasts error: ${res.status}`);
-  return res.json();
+  const parsed = conductorPodcastsResponseSchema.safeParse(await res.json());
+  if (!parsed.success) throw new Error('Conductor /podcasts returned an invalid response');
+  return parsed.data;
 }

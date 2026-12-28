@@ -13,7 +13,7 @@ is doing right now rather than only "seen 20 seconds ago".
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import db
 
@@ -92,22 +92,24 @@ async def get_worker_status() -> dict:
         ORDER BY last_seen_at DESC
         """
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     workers = []
     connected = False
     for row in rows:
         age_seconds = (now - row["last_seen_at"]).total_seconds()
         online = age_seconds <= ONLINE_THRESHOLD_SECONDS
         connected = connected or online
-        workers.append({
-            "worker_id": row["worker_id"],
-            "last_seen_at": row["last_seen_at"].isoformat(),
-            "online": online,
-            "state": row["state"],
-            "stage": row["stage"],
-            "job_id": row["job_id"],
-            "detail": row["detail"],
-            "progress": row["progress"] or {},
-            "health": row["health"] or {},
-        })
+        workers.append(
+            {
+                "worker_id": row["worker_id"],
+                "last_seen_at": row["last_seen_at"].isoformat(),
+                "online": online,
+                "state": row["state"],
+                "stage": row["stage"],
+                "job_id": row["job_id"],
+                "detail": row["detail"],
+                "progress": row["progress"] or {},
+                "health": row["health"] or {},
+            }
+        )
     return {"connected": connected, "workers": workers}

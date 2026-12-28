@@ -1,14 +1,20 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import Image from 'next/image';
 import { X, SlidersHorizontal, Search, ChevronDown, Check } from 'lucide-react';
 import { DateRange } from './SearchFilters';
 import DateRangeFilter from './DateRangeFilter';
 import GroupByFilter, { GroupByOption } from './GroupByFilter';
-import FilterModal from './FilterModal';
 import { PodcastConfig } from '@/types/podcast';
 import { trackFeature } from '@/lib/analytics';
+
+// Mobile-only filter sheet; split out so desktop visitors don't download it.
+const FilterModal = dynamic(() => import('./FilterModal'), {
+  ssr: false,
+  loading: () => null,
+});
 
 interface SearchBarProps {
   searchQuery: string;
@@ -401,18 +407,20 @@ export default function SearchBar({
       </div>
 
       {/* Filter Modal (mobile) */}
-      <FilterModal
-        isOpen={showFilterModal}
-        onClose={() => setShowFilterModal(false)}
-        podcasts={podcasts}
-        selectedPodcasts={selectedPodcasts}
-        dateRange={dateRange}
-        groupBy={groupBy}
-        customStartDate={customStartDate}
-        customEndDate={customEndDate}
-        onApplyFilters={handleApplyFilters}
-        onCustomDateChange={handleCustomDateChange}
-      />
+      {showFilterModal ? (
+        <FilterModal
+          isOpen
+          onClose={() => setShowFilterModal(false)}
+          podcasts={podcasts}
+          selectedPodcasts={selectedPodcasts}
+          dateRange={dateRange}
+          groupBy={groupBy}
+          customStartDate={customStartDate}
+          customEndDate={customEndDate}
+          onApplyFilters={handleApplyFilters}
+          onCustomDateChange={handleCustomDateChange}
+        />
+      ) : null}
     </div>
   );
 }

@@ -10,6 +10,13 @@ count and estimated payload bytes with LRU eviction, enforces TTLs lazily,
 invalidates safely (a bust during an in-flight load cannot repopulate stale
 data), and supports async single-flight loading so concurrent cache misses for
 the same key only hit the database once.
+
+Cross-process invalidation: migration 040 emits ``pg_notify('palpal_admin', ...)``
+on statements touching watched tables. Every conductor process runs the LISTEN
+loop in ``admin_events`` (started from the FastAPI lifespan), so a remote
+change calls :func:`invalidate_for_table` and clears this process's caches even
+when no admin SSE clients are connected. Local mutations still call the bust
+helpers directly for an immediate effect.
 """
 
 from __future__ import annotations
@@ -19,7 +26,8 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Callable, Hashable
+from collections.abc import Callable, Hashable
+from typing import Any
 
 PODCASTS_TTL = 600.0
 PODCASTS_MAX_ENTRIES = 8
@@ -72,9 +80,7 @@ def estimate_size(value: Any, *, _depth: int = 0, _seen: set[int] | None = None)
             except Exception:
                 dumped = None
             if dumped is not None:
-                return sys.getsizeof(value) + estimate_size(
-                    dumped, _depth=_depth + 1, _seen=_seen
-                )
+                return sys.getsizeof(value) + estimate_size(dumped, _depth=_depth + 1, _seen=_seen)
 
         dict_method = getattr(value, "dict", None)
         if callable(dict_method) and hasattr(value, "__fields__"):
@@ -83,15 +89,11 @@ def estimate_size(value: Any, *, _depth: int = 0, _seen: set[int] | None = None)
             except Exception:
                 dumped = None
             if dumped is not None:
-                return sys.getsizeof(value) + estimate_size(
-                    dumped, _depth=_depth + 1, _seen=_seen
-                )
+                return sys.getsizeof(value) + estimate_size(dumped, _depth=_depth + 1, _seen=_seen)
 
         attrs = getattr(value, "__dict__", None)
         if isinstance(attrs, dict):
-            return sys.getsizeof(value) + estimate_size(
-                attrs, _depth=_depth + 1, _seen=_seen
-            )
+            return sys.getsizeof(value) + estimate_size(attrs, _depth=_depth + 1, _seen=_seen)
 
         return sys.getsizeof(value)
     finally:
@@ -168,19 +170,14 @@ class BoundedTTLCache:
         return entry
 
     def _purge_expired_locked(self, now: float) -> None:
-        expired = [
-            key
-            for key, entry in self._entries.items()
-            if entry.expired(now)
-        ]
+        expired = [key for key, entry in self._entries.items() if entry.expired(now)]
         for key in expired:
             self._remove_locked(key)
 
     def _evict_locked(self, now: float) -> None:
         self._purge_expired_locked(now)
         while self._entries and (
-            len(self._entries) > self.max_entries
-            or self._total_bytes > self.max_bytes
+            len(self._entries) > self.max_entries or self._total_bytes > self.max_bytes
         ):
             _, entry = self._entries.popitem(last=False)
             self._total_bytes -= entry.size
@@ -332,6 +329,13 @@ _podcasts_cache = BoundedTTLCache(
     ttl=PODCASTS_TTL,
 )
 
+_runtime_cache_lock = threading.RLock()
+
+# Tables watched by the admin NOTIFY triggers whose changes can influence any
+# cached public/admin payload. Unknown or unrelated tables (jobs,
+# worker_heartbeats, job_events, admin_audit) are ignored.
+CACHE_INVALIDATION_TABLES = frozenset({"podcasts", "sources", "episodes", "settings"})
+
 
 def get_podcasts():
     return _podcasts_cache.get(_PODCASTS_KEY, None, ttl=PODCASTS_TTL)
@@ -345,8 +349,50 @@ def bust_podcasts_cache() -> None:
     _podcasts_cache.invalidate(_PODCASTS_KEY)
 
 
+def bust_placeholders_cache() -> None:
+    """Clear the search-placeholder cache owned by ``main`` (if loaded)."""
+    with _runtime_cache_lock:
+        main_module: Any = sys.modules.get("main")
+        if main_module is not None and hasattr(main_module, "_placeholders_cache"):
+            main_module._placeholders_cache = None
+
+
+def bust_pipeline_settings_caches() -> None:
+    """Clear ``pipeline_settings``' in-memory copies (if the module is loaded)."""
+    with _runtime_cache_lock:
+        settings_module = sys.modules.get("pipeline_settings")
+        if settings_module is None:
+            return
+        for attr in ("_cache", "_int_cache", "_string_cache"):
+            if hasattr(settings_module, attr):
+                setattr(settings_module, attr, None)
+
+
 def bust_all_caches() -> None:
-    _podcasts_cache.clear()
+    """Clear every process-local TTL/dict cache.
+
+    Safe to call from the Postgres LISTEN callback or any request thread, and
+    idempotent: repeated busts simply leave the caches empty.
+    """
+    with _runtime_cache_lock:
+        _podcasts_cache.clear()
+        bust_placeholders_cache()
+        bust_pipeline_settings_caches()
+
+
+def invalidate_for_table(table: str | None) -> bool:
+    """Invalidate cached data affected by a watched database table change.
+
+    Called from ``admin_events._on_notify`` in every conductor process. Returns
+    True when the table was relevant (and caches were busted), False otherwise.
+    """
+    if not isinstance(table, str):
+        return False
+    normalized = table.strip().lower()
+    if normalized == "*" or normalized in CACHE_INVALIDATION_TABLES:
+        bust_all_caches()
+        return True
+    return False
 
 
 async def get_or_load_podcasts(loader):

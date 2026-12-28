@@ -204,7 +204,7 @@ def is_allowed_feature_event(feature: str, action: str) -> bool:
 def _row_count(result: str) -> int:
     try:
         return int(result.split()[-1])
-    except (ValueError, IndexError):
+    except ValueError, IndexError:
         return 0
 
 
@@ -215,7 +215,7 @@ def _as_int(value) -> int:
 def _field(row, key: str):
     try:
         return row[key]
-    except (KeyError, IndexError):
+    except KeyError, IndexError:
         return 0
 
 
@@ -239,17 +239,14 @@ async def record_search(
     normalized_query = normalize_query(query) if store_queries else None
     # The search endpoint accepts a single podcast id or a comma-separated
     # selection; credit every selected podcast's filtered_searches counter.
-    podcast_filters = _clean_ids(
-        (podcast_filter or "").split(","), limit=MAX_FILTER_PODCAST_IDS
-    )
+    podcast_filters = _clean_ids((podcast_filter or "").split(","), limit=MAX_FILTER_PODCAST_IDS)
     top_podcast_ids = _clean_ids(top_podcast_ids)
     search_options = {
         "podcast_scope": podcast_scope
-        if podcast_scope in ALLOWED_SEARCH_OPTIONS["podcast_scope"] else "all",
-        "date_range": date_range
-        if date_range in ALLOWED_SEARCH_OPTIONS["date_range"] else "all",
-        "group_by": group_by
-        if group_by in ALLOWED_SEARCH_OPTIONS["group_by"] else "none",
+        if podcast_scope in ALLOWED_SEARCH_OPTIONS["podcast_scope"]
+        else "all",
+        "date_range": date_range if date_range in ALLOWED_SEARCH_OPTIONS["date_range"] else "all",
+        "group_by": group_by if group_by in ALLOWED_SEARCH_OPTIONS["group_by"] else "none",
     }
 
     _rotate_day()
@@ -260,10 +257,9 @@ async def record_search(
     corrected_flag = 1 if corrected else 0
 
     pool = db.get_pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            await conn.execute(
-                """
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            """
                 INSERT INTO analytics_search_daily
                     (day, searches, zero_result_searches, corrected_searches,
                      unique_searchers, opens)
@@ -280,12 +276,15 @@ async def record_search(
                     ),
                     updated_at = NOW()
                 """,
-                day, zero_result, corrected_flag, unique_searchers,
-            )
+            day,
+            zero_result,
+            corrected_flag,
+            unique_searchers,
+        )
 
-            if normalized_query:
-                await conn.execute(
-                    """
+        if normalized_query:
+            await conn.execute(
+                """
                     INSERT INTO analytics_query_daily
                         (day, query, searches, zero_result_searches,
                          corrected_searches, low_result_searches)
@@ -299,48 +298,49 @@ async def record_search(
                         low_result_searches = analytics_query_daily.low_result_searches
                             + EXCLUDED.low_result_searches
                     """,
-                    day, normalized_query, zero_result, corrected_flag, low_result,
-                )
+                day,
+                normalized_query,
+                zero_result,
+                corrected_flag,
+                low_result,
+            )
 
-            if podcast_filters:
-                await conn.executemany(
-                    """
-                    INSERT INTO analytics_podcast_daily
-                        (day, podcast_id, filtered_searches)
-                    SELECT $1, $2, 1
-                    WHERE EXISTS (SELECT 1 FROM podcasts WHERE id = $2)
-                    ON CONFLICT (day, podcast_id) DO UPDATE SET
-                        filtered_searches = analytics_podcast_daily.filtered_searches + 1
-                    """,
-                    [(day, podcast_id) for podcast_id in podcast_filters],
-                )
-
-            if top_podcast_ids:
-                await conn.executemany(
-                    """
-                    INSERT INTO analytics_podcast_daily
-                        (day, podcast_id, impressions)
-                    SELECT $1, $2, 1
-                    WHERE EXISTS (SELECT 1 FROM podcasts WHERE id = $2)
-                    ON CONFLICT (day, podcast_id) DO UPDATE SET
-                        impressions = analytics_podcast_daily.impressions + 1
-                    """,
-                    [(day, podcast_id) for podcast_id in top_podcast_ids],
-                )
-
+        # One upsert per podcast covering both counters: a podcast can be in
+        # both the filter list and the top-results list for the same search.
+        podcast_counters: dict[str, list[int]] = {}
+        for podcast_id in podcast_filters:
+            podcast_counters.setdefault(podcast_id, [0, 0])[0] = 1
+        for podcast_id in top_podcast_ids:
+            podcast_counters.setdefault(podcast_id, [0, 0])[1] = 1
+        if podcast_counters:
             await conn.executemany(
                 """
+                    INSERT INTO analytics_podcast_daily
+                        (day, podcast_id, filtered_searches, impressions)
+                    SELECT $1, $2, $3, $4
+                    WHERE EXISTS (SELECT 1 FROM podcasts WHERE id = $2)
+                    ON CONFLICT (day, podcast_id) DO UPDATE SET
+                        filtered_searches = analytics_podcast_daily.filtered_searches
+                            + EXCLUDED.filtered_searches,
+                        impressions = analytics_podcast_daily.impressions
+                            + EXCLUDED.impressions
+                    """,
+                [
+                    (day, podcast_id, counters[0], counters[1])
+                    for podcast_id, counters in podcast_counters.items()
+                ],
+            )
+
+        await conn.executemany(
+            """
                 INSERT INTO analytics_search_option_daily
                     (day, dimension, value, searches)
                 VALUES ($1, $2, $3, 1)
                 ON CONFLICT (day, dimension, value) DO UPDATE SET
                     searches = analytics_search_option_daily.searches + 1
                 """,
-                [
-                    (day, dimension, value)
-                    for dimension, value in search_options.items()
-                ],
-            )
+            [(day, dimension, value) for dimension, value in search_options.items()],
+        )
 
     return True
 
@@ -375,7 +375,10 @@ async def record_feature(
                 ),
                 updated_at = NOW()
             """,
-            day, feature, action, unique_visitors,
+            day,
+            feature,
+            action,
+            unique_visitors,
         )
     return True
 
@@ -391,46 +394,45 @@ async def record_open(
     if not await pipeline_settings.get("analytics_enabled", default=True):
         return False
 
-    podcast_id = _clean_id(podcast_id)
-    if not podcast_id:
+    cleaned_podcast_id = _clean_id(podcast_id)
+    if not cleaned_podcast_id:
         return False
+    podcast_id = cleaned_podcast_id
 
     source_site = (source_site or "").strip()[:50] or None
     if source_site not in ALLOWED_SOURCE_SITES:
         source_site = None
     day = today()
     pool = db.get_pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            podcast_exists = await conn.fetchval(
-                "SELECT 1 FROM podcasts WHERE id = $1", podcast_id
-            )
-            if not podcast_exists:
-                return False
-            await conn.execute(
-                """
+    async with pool.acquire() as conn, conn.transaction():
+        podcast_exists = await conn.fetchval("SELECT 1 FROM podcasts WHERE id = $1", podcast_id)
+        if not podcast_exists:
+            return False
+        await conn.execute(
+            """
                 INSERT INTO analytics_search_daily (day, opens)
                 VALUES ($1, 1)
                 ON CONFLICT (day) DO UPDATE SET
                     opens = analytics_search_daily.opens + 1,
                     updated_at = NOW()
                 """,
-                day,
-            )
+            day,
+        )
 
-            await conn.execute(
-                """
+        await conn.execute(
+            """
                 INSERT INTO analytics_podcast_daily (day, podcast_id, opens)
                 VALUES ($1, $2, 1)
                 ON CONFLICT (day, podcast_id) DO UPDATE SET
                     opens = analytics_podcast_daily.opens + 1
                 """,
-                day, podcast_id,
-            )
+            day,
+            podcast_id,
+        )
 
-            if chunk_id:
-                await conn.execute(
-                    """
+        if chunk_id:
+            await conn.execute(
+                """
                     INSERT INTO analytics_clip_daily
                         (day, chunk_id, episode_id, podcast_id, source_site, opens)
                     VALUES ($1, $2, $3, $4, $5, 1)
@@ -446,17 +448,19 @@ async def record_open(
                             analytics_clip_daily.source_site
                         )
                     """,
-                    day, chunk_id, episode_id, podcast_id, source_site,
-                )
+                day,
+                chunk_id,
+                episode_id,
+                podcast_id,
+                source_site,
+            )
 
     return True
 
 
 async def purge_old_analytics() -> dict[str, int]:
     """Apply the configured retention windows."""
-    query_days = await pipeline_settings.get_int(
-        "analytics_query_retention_days", default=180
-    )
+    query_days = await pipeline_settings.get_int("analytics_query_retention_days", default=180)
     aggregate_days = await pipeline_settings.get_int(
         "analytics_aggregate_retention_days", default=730
     )
@@ -543,7 +547,8 @@ async def dashboard(
             LEFT JOIN analytics_search_daily s ON s.day = d::date
             ORDER BY d
             """,
-            start, end,
+            start,
+            end,
         ),
         pool.fetch(
             """
@@ -559,7 +564,10 @@ async def dashboard(
             ORDER BY searches DESC, query ASC
             LIMIT $4
             """,
-            start, end, min_query_count, limit,
+            start,
+            end,
+            min_query_count,
+            limit,
         ),
         pool.fetch(
             """
@@ -576,7 +584,10 @@ async def dashboard(
             ORDER BY zero_result_searches DESC, searches DESC, query ASC
             LIMIT $4
             """,
-            start, end, min_query_count, limit,
+            start,
+            end,
+            min_query_count,
+            limit,
         ),
         pool.fetch(
             """
@@ -603,7 +614,10 @@ async def dashboard(
             query ASC
             LIMIT $4
             """,
-            start, end, min_query_count, limit,
+            start,
+            end,
+            min_query_count,
+            limit,
         ),
         pool.fetch(
             """
@@ -619,7 +633,8 @@ async def dashboard(
             GROUP BY p.id, p.display_name, p.enabled
             ORDER BY opens DESC, impressions DESC, p.display_name
             """,
-            start, end,
+            start,
+            end,
         ),
         pool.fetch(
             """
@@ -645,7 +660,9 @@ async def dashboard(
             ORDER BY c.opens DESC, c.last_opened DESC
             LIMIT $3
             """,
-            start, end, limit,
+            start,
+            end,
+            limit,
         ),
         pool.fetch(
             """
@@ -657,7 +674,8 @@ async def dashboard(
             GROUP BY feature, action
             ORDER BY events DESC, feature ASC, action ASC
             """,
-            start, end,
+            start,
+            end,
         ),
         pool.fetch(
             """
@@ -668,7 +686,8 @@ async def dashboard(
             GROUP BY dimension, value
             ORDER BY dimension ASC, searches DESC, value ASC
             """,
-            start, end,
+            start,
+            end,
         ),
     )
 
@@ -713,20 +732,21 @@ async def dashboard(
     for row in podcast_rows:
         impressions = _as_int(row["impressions"])
         opens = _as_int(row["opens"])
-        podcasts.append({
-            "podcast_id": row["podcast_id"],
-            "display_name": row["display_name"],
-            "enabled": row["enabled"],
-            "impressions": impressions,
-            "filtered_searches": _as_int(row["filtered_searches"]),
-            "opens": opens,
-            "open_rate": round(opens / impressions, 4) if impressions else 0.0,
-            "last_open": row["last_open"].isoformat() if row["last_open"] else None,
-        })
+        podcasts.append(
+            {
+                "podcast_id": row["podcast_id"],
+                "display_name": row["display_name"],
+                "enabled": row["enabled"],
+                "impressions": impressions,
+                "filtered_searches": _as_int(row["filtered_searches"]),
+                "opens": opens,
+                "open_rate": round(opens / impressions, 4) if impressions else 0.0,
+                "last_open": row["last_open"].isoformat() if row["last_open"] else None,
+            }
+        )
 
     review_candidates = [
-        podcast for podcast in podcasts
-        if podcast["opens"] == 0 and podcast["impressions"] >= 25
+        podcast for podcast in podcasts if podcast["opens"] == 0 and podcast["impressions"] >= 25
     ][:20]
 
     clips = [
@@ -781,9 +801,7 @@ async def dashboard(
             "avg_daily_unique_searchers": round(total_unique / days, 1),
             "avg_daily_searches": round(total_searches / days, 1),
             "zero_result_searches": total_zero,
-            "zero_result_rate": (
-                round(total_zero / total_searches, 4) if total_searches else 0.0
-            ),
+            "zero_result_rate": (round(total_zero / total_searches, 4) if total_searches else 0.0),
             "corrected_searches": total_corrected,
             "opens": total_opens,
         },

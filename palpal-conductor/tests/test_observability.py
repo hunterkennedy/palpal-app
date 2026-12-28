@@ -3,7 +3,7 @@ import json
 import logging
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -104,7 +104,7 @@ def test_json_formatter_is_robust_to_unserializable_args_and_exceptions():
             raise ValueError("no repr for you")
 
     try:
-        1 / 0
+        _ = 1 / 0
     except ZeroDivisionError:
         exc_info = sys.exc_info()
 
@@ -153,7 +153,7 @@ def test_request_id_filter_uses_context_when_not_set(monkeypatch):
     monkeypatch.setattr(obs, "get_request_id", lambda: "ctx-request-id")
     record = logging.LogRecord("test", logging.INFO, __file__, 1, "hello", (), None)
     assert obs.RequestIdFilter().filter(record) is True
-    assert record.request_id == "ctx-request-id"
+    assert getattr(record, "request_id", None) == "ctx-request-id"
 
 
 def test_configure_logging_configures_json_root_handler(monkeypatch):
@@ -251,7 +251,9 @@ async def test_request_id_header_present_on_not_found():
 
 @pytest.mark.asyncio
 async def test_health_live_does_not_depend_on_database(monkeypatch):
-    monkeypatch.setattr(main.db, "get_pool", lambda: (_ for _ in ()).throw(AssertionError("db called")))
+    monkeypatch.setattr(
+        main.db, "get_pool", lambda: (_ for _ in ()).throw(AssertionError("db called"))
+    )
     async with make_client() as client:
         response = await client.get("/health/live")
     assert response.status_code == 200
@@ -271,7 +273,7 @@ async def test_health_ready_healthy_with_online_worker(monkeypatch, tmp_path):
     )
 
     async def fake_worker_status():
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return {
             "connected": True,
             "workers": [
@@ -347,9 +349,7 @@ async def test_health_ready_db_failure_returns_503_without_leaking_details(monke
 
 @pytest.mark.asyncio
 async def test_health_ready_migration_mismatch_returns_503(monkeypatch, tmp_path):
-    migrations_dir = make_migrations(
-        tmp_path, ["001_a.sql", "002_b.sql", "003_c.sql"]
-    )
+    migrations_dir = make_migrations(tmp_path, ["001_a.sql", "002_b.sql", "003_c.sql"])
     monkeypatch.setattr(main, "MIGRATIONS_DIR", migrations_dir)
     pool = ReadyFakePool(applied_migrations=["001_a.sql"])
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)

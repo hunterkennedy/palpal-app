@@ -1,6 +1,7 @@
 import 'server-only';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { SignJWT, jwtVerify } from 'jose';
+import { getSecret } from './serverSecrets';
 
 const ISSUER = 'palpal-admin';
 const AUDIENCE = 'palpal-admin';
@@ -8,8 +9,8 @@ const ALGORITHM = 'HS256';
 
 export const ADMIN_SESSION_SECONDS = 60 * 60 * 12; // 12 hours
 
-function getSecret(): Uint8Array {
-  const s = process.env.JWT_SECRET;
+function getJwtSecret(): Uint8Array {
+  const s = getSecret('JWT_SECRET');
   if (!s) throw new Error('JWT_SECRET is not set');
   return new TextEncoder().encode(s);
 }
@@ -20,9 +21,9 @@ function getSecret(): Uint8Array {
  * issued token fail verification.
  */
 function getPasswordFingerprint(): string | null {
-  const secret = process.env.JWT_SECRET;
-  const passwordHash = process.env.ADMIN_PASSWORD_HASH?.trim();
-  const password = process.env.ADMIN_PASSWORD;
+  const secret = getSecret('JWT_SECRET');
+  const passwordHash = getSecret('ADMIN_PASSWORD_HASH')?.trim();
+  const password = getSecret('ADMIN_PASSWORD');
   if (!secret || (!passwordHash && !password)) return null;
   const material = passwordHash || password!;
   const domain = passwordHash ? 'admin-password-hash' : 'admin-password';
@@ -41,7 +42,7 @@ export async function createAdminToken(): Promise<string> {
     .setAudience(AUDIENCE)
     .setIssuedAt()
     .setExpirationTime(`${ADMIN_SESSION_SECONDS}s`)
-    .sign(getSecret());
+    .sign(getJwtSecret());
 }
 
 export async function verifyAdminToken(token: string): Promise<boolean> {
@@ -49,7 +50,7 @@ export async function verifyAdminToken(token: string): Promise<boolean> {
     const expectedFingerprint = getPasswordFingerprint();
     if (!expectedFingerprint) return false;
 
-    const { payload } = await jwtVerify(token, getSecret(), {
+    const { payload } = await jwtVerify(token, getJwtSecret(), {
       algorithms: [ALGORITHM],
       issuer: ISSUER,
       audience: AUDIENCE,

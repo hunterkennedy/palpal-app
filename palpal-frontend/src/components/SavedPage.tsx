@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useTransition } from 'react';
 import { Trash2, Clock, Play, BookmarkX, ChevronDown, Loader2 } from 'lucide-react';
 import { getSavedChunks, unsaveChunk, clearSavedChunks, MAX_SAVED_CHUNKS, type SavedChunk } from '@/lib/cookies';
 import ChunkContextView from '@/components/ChunkContextView';
@@ -34,6 +34,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
   const [loading, setLoading] = useState(true);
   const [contextStates, setContextStates] = useState<Record<string, ChunkContextState>>({});
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [, startContextTransition] = useTransition();
 
   const getContextState = (chunkId: string): ChunkContextState =>
     contextStates[chunkId] ?? { expanded: false, loading: false, data: null, radius: 2, failed: false };
@@ -77,7 +78,11 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
     } else {
       trackFeature('saved_page', 'context_open');
       setContextStates(prev => ({ ...prev, [chunkId]: { ...cur, expanded: true } }));
-      if (!cur.data) fetchContext(chunkId, cur.radius);
+      if (!cur.data) {
+        startContextTransition(async () => {
+          await fetchContext(chunkId, cur.radius);
+        });
+      }
     }
   };
 
@@ -85,7 +90,9 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
     const cur = getContextState(chunkId);
     const newRadius = cur.radius + 2;
     setContextStates(prev => ({ ...prev, [chunkId]: { ...cur, radius: newRadius } }));
-    fetchContext(chunkId, newRadius);
+    startContextTransition(async () => {
+      await fetchContext(chunkId, newRadius);
+    });
   };
 
   // Load saved chunks when component mounts

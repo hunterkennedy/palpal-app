@@ -14,9 +14,10 @@ import logging
 import os
 import re
 import uuid
-from datetime import datetime, timezone
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
@@ -43,23 +44,25 @@ _RESERVED_RECORD_ATTRS = frozenset(
 # Extra keys that should never be copied from LogRecord.__dict__ into JSON.
 # Existing code is not expected to pass these via `extra=`, but logging helpers
 # and future callers often do; dropping them is cheap defence in depth.
-_SENSITIVE_EXTRA_KEYS = frozenset({
-    "authorization",
-    "api_key",
-    "apikey",
-    "body",
-    "client_ip",
-    "cookie",
-    "cookies",
-    "ip",
-    "password",
-    "password_hash",
-    "query",
-    "request_body",
-    "search_query",
-    "secret",
-    "token",
-})
+_SENSITIVE_EXTRA_KEYS = frozenset(
+    {
+        "authorization",
+        "api_key",
+        "apikey",
+        "body",
+        "client_ip",
+        "cookie",
+        "cookies",
+        "ip",
+        "password",
+        "password_hash",
+        "query",
+        "request_body",
+        "search_query",
+        "secret",
+        "token",
+    }
+)
 
 
 def get_request_id() -> str | None:
@@ -108,12 +111,12 @@ def _safe_json_default(value: Any) -> str:
 def _format_timestamp(created: float) -> str:
     try:
         return (
-            datetime.fromtimestamp(created, timezone.utc)
+            datetime.fromtimestamp(created, UTC)
             .isoformat(timespec="milliseconds")
             .replace("+00:00", "Z")
         )
     except Exception:
-        return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _strip_query(path: str) -> str:
@@ -135,10 +138,11 @@ def _access_fields(record: logging.LogRecord) -> dict[str, Any]:
     if not isinstance(args, tuple) or len(args) < 5:
         return {}
     _client_addr, method, full_path, http_version, status_code = args[:5]
+    status_raw: Any = status_code
     try:
-        status_value: Any = int(status_code)
-    except (TypeError, ValueError):
-        status_value = str(status_code)
+        status_value: Any = int(status_raw)
+    except TypeError, ValueError:
+        status_value = str(status_raw)
     return {
         "method": str(method),
         "path": _strip_query(str(full_path)),
@@ -266,7 +270,7 @@ def configure_uvicorn_logging() -> None:
 
         root_formatter = DefaultFormatter("%(asctime)s %(levelprefix)s %(message)s")
         access_formatter = AccessFormatter(
-            "%(asctime)s %(levelprefix)s \"%(request_line)s\" %(status_code)s"
+            '%(asctime)s %(levelprefix)s "%(request_line)s" %(status_code)s'
         )
         uvicorn_formatter = DefaultFormatter("%(asctime)s %(levelprefix)s %(message)s")
 
@@ -379,7 +383,7 @@ def _age_seconds(value: Any, now: datetime) -> float | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return max(0.0, (now - dt).total_seconds())
 
 
@@ -423,9 +427,7 @@ async def collect_readiness(
             rows = await asyncio.wait_for(
                 pool.fetch("SELECT name FROM schema_migrations"), timeout=timeout
             )
-            applied = {
-                name for row in (rows or []) if (name := _migration_name(row)) is not None
-            }
+            applied = {name for row in (rows or []) if (name := _migration_name(row)) is not None}
             pending = [name for name in migration_files if name not in applied]
             migrations = {
                 "ok": not pending,
@@ -457,6 +459,7 @@ async def collect_readiness(
             "fatal": True,
         }
 
+    scheduler: dict[str, Any]
     try:
         scheduler_raw = scheduler_status_getter() or {}
         scheduler_running = bool(scheduler_raw.get("running"))
@@ -491,7 +494,7 @@ async def collect_readiness(
             workers = worker_raw.get("workers")
             if not isinstance(workers, list):
                 workers = []
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             online_count = 0
             ages: list[float] = []
             for item in workers:

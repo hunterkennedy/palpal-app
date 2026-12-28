@@ -6,6 +6,7 @@ import { ADMIN_SESSION_SECONDS, createAdminToken } from '@/lib/auth';
 import { checkAdminRateLimit, resetAdminRateLimit } from '@/lib/adminRateLimit';
 import { getClientIpFromHeaders } from '@/lib/validation';
 import { verifyAdminPassword } from '@/lib/adminPassword';
+import { getSecret } from '@/lib/serverSecrets';
 
 export async function loginAction(formData: FormData) {
   const requestHeaders = await headers();
@@ -20,8 +21,8 @@ export async function loginAction(formData: FormData) {
   const rawPassword = formData.get('password');
   const password = typeof rawPassword === 'string' ? rawPassword : '';
   const valid = verifyAdminPassword(password, {
-    hash: process.env.ADMIN_PASSWORD_HASH,
-    plain: process.env.ADMIN_PASSWORD,
+    hash: getSecret('ADMIN_PASSWORD_HASH'),
+    plain: getSecret('ADMIN_PASSWORD'),
   });
   if (!password || !valid) {
     redirect('/admin/login?error=1');

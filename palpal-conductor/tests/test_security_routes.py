@@ -6,7 +6,9 @@ import main
 
 
 class FakePool:
-    def __init__(self, *, fetch_rows=None, fetchrow_result=None, fetchval_result=1, fetchrow_error=None):
+    def __init__(
+        self, *, fetch_rows=None, fetchrow_result=None, fetchval_result=1, fetchrow_error=None
+    ):
         self.fetch_rows = fetch_rows or []
         self.fetchrow_result = fetchrow_result
         self.fetchval_result = fetchval_result

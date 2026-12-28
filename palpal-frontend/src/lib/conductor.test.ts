@@ -26,10 +26,32 @@ function jsonResponse(body: unknown, init: ResponseInit = {}) {
   });
 }
 
+function chunk(id = 'c1') {
+  return {
+    id,
+    episode_id: 'e1',
+    chunk_index: 0,
+    text: 'hello world',
+    start_time: 1,
+    end_time: 2,
+    duration: 1,
+    start_formatted: '00:01',
+    start_minutes: 1 / 60,
+    word_count: 2,
+    podcast_id: 'pal',
+    podcast_name: 'PAL',
+    source_name: 'Source',
+    site: 'youtube',
+    episode_title: 'Episode',
+    video_id: 'vid',
+    publication_date: '2026-01-01',
+  };
+}
+
 describe('conductor server client', () => {
   it('builds search query params and forwards client IP', async () => {
     vi.mocked(fetch).mockResolvedValue(jsonResponse({
-      total: 1, page: 2, page_size: 5, results: [{ id: 'c1' }], corrected_query: 'fixed',
+      total: 1, page: 2, page_size: 5, results: [chunk()], corrected_query: 'fixed',
     }));
     const data = await searchChunks({
       q: 'hello world',
@@ -51,7 +73,7 @@ describe('conductor server client', () => {
     expect(parsed.searchParams.get('date_from')).toBe('2026-01-01');
     expect(parsed.searchParams.get('date_to')).toBe('2026-12-31');
     expect(init.headers).toEqual({ 'X-Forwarded-For': '203.0.113.9' });
-    expect(init.next).toEqual({ revalidate: 300 });
+    expect(init.next).toEqual({ revalidate: 300, tags: ['search'] });
   });
 
   it('omits optional search params and surfaces HTTP errors', async () => {
@@ -66,27 +88,53 @@ describe('conductor server client', () => {
   });
 
   it('fetches chunk context with radius', async () => {
-    vi.mocked(fetch).mockResolvedValue(jsonResponse({ chunks: [{ id: 'c1' }], has_more_before: true, has_more_after: false }));
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ chunks: [chunk()], has_more_before: true, has_more_after: false }));
     const data = await getChunks('chunk-1', 3);
     expect(data.has_more_before).toBe(true);
     const url = new URL(vi.mocked(fetch).mock.calls[0][0] as string);
     expect(url.pathname).toBe('/chunks');
     expect(url.searchParams.get('chunk_id')).toBe('chunk-1');
     expect(url.searchParams.get('radius')).toBe('3');
+    expect((vi.mocked(fetch).mock.calls[0][1] as RequestInit).next).toEqual({
+      revalidate: 3600,
+      tags: ['chunks'],
+    });
 
     vi.mocked(fetch).mockResolvedValue(new Response('', { status: 500 }));
     await expect(getChunks('chunk-1', 3)).rejects.toThrow('/chunks error: 500');
   });
 
   it('fetches podcasts and health, handling failures', async () => {
-    vi.mocked(fetch).mockResolvedValue(jsonResponse([{ id: 'pal', display_name: 'PAL' }]));
-    expect(await getPodcasts()).toEqual([{ id: 'pal', display_name: 'PAL' }]);
+    const pod = {
+      id: 'pal', display_name: 'PAL', image: null, has_icon: false,
+      social_sections: null, display_order: 0,
+    };
+    vi.mocked(fetch).mockResolvedValue(jsonResponse([pod]));
+    expect(await getPodcasts()).toEqual([pod]);
     expect(new URL(vi.mocked(fetch).mock.calls[0][0] as string).pathname).toBe('/podcasts');
+    expect((vi.mocked(fetch).mock.calls[0][1] as RequestInit).next).toEqual({
+      revalidate: 3600,
+      tags: ['podcasts'],
+    });
 
     vi.mocked(fetch).mockResolvedValue(jsonResponse({ status: 'ok' }));
     expect(await checkHealth()).toEqual({ status: 'ok' });
 
     vi.mocked(fetch).mockResolvedValue(new Response('', { status: 502 }));
     await expect(checkHealth()).rejects.toThrow('/health error: 502');
+  });
+
+  it('rejects malformed upstream response shapes', async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ total: 1, results: [{ id: 'missing-fields' }] }));
+    await expect(searchChunks({ q: 'x' })).rejects.toThrow('invalid response');
+
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ chunks: 'not-an-array' }));
+    await expect(getChunks('chunk-1', 1)).rejects.toThrow('invalid response');
+
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ id: 'pal' }));
+    await expect(getPodcasts()).rejects.toThrow('invalid response');
+
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({}));
+    await expect(checkHealth()).rejects.toThrow('invalid response');
   });
 });

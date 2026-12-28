@@ -4,11 +4,12 @@ Backblaze B2 transcript storage (S3-compatible API signed with AWS SigV4).
 Objects are stored as:  transcripts/{episode_id}.json
 Content:                {"language": "...", "segments": [...]}
 
-Env vars:
+Env vars (each also accepts a *_FILE secret-file variant):
   B2_ENDPOINT_URL  — e.g. https://s3.us-east-005.backblazeb2.com
   B2_KEY_ID        — application key ID
   B2_APP_KEY       — application key
   B2_BUCKET        — bucket name
+  B2_DISABLED      — true/1/yes to disable transcript storage
 
 All four are required unless B2_DISABLED=true, which turns transcript storage
 into a no-op. That flag must be set explicitly (local/testing envs only) — if
@@ -22,11 +23,12 @@ import hashlib
 import hmac
 import json
 import logging
-import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
+
+import secret_files
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +40,8 @@ _TIMEOUT_SECONDS = 120
 
 
 def _disabled_explicitly() -> bool:
-    return os.environ.get("B2_DISABLED", "").strip().lower() in ("1", "true", "yes")
+    value = secret_files.get_secret("B2_DISABLED", default="") or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 def _enabled() -> bool:
@@ -49,7 +52,18 @@ def _enabled() -> bool:
             _warned_disabled = True
         return False
 
-    missing = [var for var in _REQUIRED_VARS if not os.environ.get(var)]
+    missing = []
+    for var in _REQUIRED_VARS:
+        try:
+            value = secret_files.get_secret(var)
+        except secret_files.SecretError as exc:
+            raise RuntimeError(
+                f"B2 storage is not configured ({exc}). "
+                "Set them all, or set B2_DISABLED=true to run without transcript "
+                "storage (local/testing only)."
+            ) from exc
+        if not value:
+            missing.append(var)
     if missing:
         raise RuntimeError(
             f"B2 storage is not configured (missing: {', '.join(missing)}). "
@@ -60,7 +74,7 @@ def _enabled() -> bool:
 
 
 def _bucket() -> str:
-    return os.environ["B2_BUCKET"]
+    return secret_files.require_secret("B2_BUCKET")
 
 
 def _key(episode_id: str) -> str:
@@ -68,7 +82,7 @@ def _key(episode_id: str) -> str:
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _host_header(parsed) -> str:
@@ -117,36 +131,36 @@ def _sign_request(
     signed_headers_map["x-amz-date"] = amz_date
 
     signed_names = sorted(signed_headers_map)
-    canonical_headers = "".join(
-        f"{name}:{signed_headers_map[name]}\n" for name in signed_names
-    )
+    canonical_headers = "".join(f"{name}:{signed_headers_map[name]}\n" for name in signed_names)
     signed_headers = ";".join(signed_names)
     payload_hash = hashlib.sha256(payload).hexdigest() if payload else _EMPTY_SHA256
     canonical_uri = quote(parsed.path or "/", safe="/~")
-    canonical_request = "\n".join([
-        method.upper(),
-        canonical_uri,
-        "",
-        canonical_headers,
-        signed_headers,
-        payload_hash,
-    ])
+    canonical_request = "\n".join(
+        [
+            method.upper(),
+            canonical_uri,
+            "",
+            canonical_headers,
+            signed_headers,
+            payload_hash,
+        ]
+    )
 
     credential_scope = f"{date_stamp}/{region}/s3/aws4_request"
-    string_to_sign = "\n".join([
-        "AWS4-HMAC-SHA256",
-        amz_date,
-        credential_scope,
-        hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-    ])
+    string_to_sign = "\n".join(
+        [
+            "AWS4-HMAC-SHA256",
+            amz_date,
+            credential_scope,
+            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+        ]
+    )
 
     signing_key = _hmac_sha256(("AWS4" + secret_key).encode("utf-8"), date_stamp)
     signing_key = _hmac_sha256(signing_key, region)
     signing_key = _hmac_sha256(signing_key, "s3")
     signing_key = _hmac_sha256(signing_key, "aws4_request")
-    signature = hmac.new(
-        signing_key, string_to_sign.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
 
     authorization = (
         f"AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, "
@@ -169,7 +183,7 @@ def _http_request(
     if not _enabled():
         return 200, b""
 
-    endpoint = os.environ["B2_ENDPOINT_URL"].rstrip("/")
+    endpoint = secret_files.require_secret("B2_ENDPOINT_URL").rstrip("/")
     parsed = urlparse(endpoint)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise RuntimeError("B2_ENDPOINT_URL must be an http(s) URL")
@@ -184,8 +198,8 @@ def _http_request(
         headers,
         body or b"",
         now=_now(),
-        access_key=os.environ["B2_KEY_ID"],
-        secret_key=os.environ["B2_APP_KEY"],
+        access_key=secret_files.require_secret("B2_KEY_ID"),
+        secret_key=secret_files.require_secret("B2_APP_KEY"),
         region=_region_from_endpoint(parsed),
     )
     request = Request(url, data=body, headers=headers, method=method.upper())

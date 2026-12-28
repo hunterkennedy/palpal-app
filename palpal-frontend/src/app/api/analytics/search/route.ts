@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { verifyAdminToken } from '@/lib/auth';
 import { checkRateLimit, getClientIp, sanitizeInput } from '@/lib/validation';
 import { readBodyWithLimit } from '@/lib/body';
+import { scheduleAfterResponse } from '@/lib/after';
+import { getSecret } from '@/lib/serverSecrets';
 
 const CONDUCTOR_URL = process.env.CONDUCTOR_URL;
-const ADMIN_KEY = process.env.CONDUCTOR_ADMIN_KEY;
 
 const searchEventSchema = z.object({
   query: z.string().min(1).max(500),
@@ -83,36 +84,41 @@ export async function POST(request: NextRequest) {
   const query = sanitizeInput(parsed.data.query);
   if (!query) return noContent();
 
+  const ADMIN_KEY = getSecret('CONDUCTOR_ADMIN_KEY');
   if (!CONDUCTOR_URL || !ADMIN_KEY) return noContent();
 
-  try {
-    const res = await fetch(`${CONDUCTOR_URL}/analytics/search`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${ADMIN_KEY}`,
-        'Content-Type': 'application/json',
-        'X-Forwarded-For': ip,
-      },
-      body: JSON.stringify({
-        query,
-        result_count: parsed.data.result_count,
-        podcast_filter: parsed.data.podcast_filter || null,
-        top_podcast_ids: parsed.data.top_podcast_ids,
-        corrected: parsed.data.corrected,
-        podcast_scope: parsed.data.podcast_scope,
-        date_range: parsed.data.date_range,
-        group_by: parsed.data.group_by,
-      }),
-      cache: 'no-store',
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) {
-      // Status only: never log the query or request body.
-      console.warn('Analytics search ingest failed', res.status);
+  const payload = JSON.stringify({
+    query,
+    result_count: parsed.data.result_count,
+    podcast_filter: parsed.data.podcast_filter || null,
+    top_podcast_ids: parsed.data.top_podcast_ids,
+    corrected: parsed.data.corrected,
+    podcast_scope: parsed.data.podcast_scope,
+    date_range: parsed.data.date_range,
+    group_by: parsed.data.group_by,
+  });
+
+  scheduleAfterResponse(async () => {
+    try {
+      const res = await fetch(`${CONDUCTOR_URL}/analytics/search`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ADMIN_KEY}`,
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': ip,
+        },
+        body: payload,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        // Status only: never log the query or request body.
+        console.warn('Analytics search ingest failed', res.status);
+      }
+    } catch {
+      console.warn('Analytics search ingest request failed');
     }
-  } catch {
-    console.warn('Analytics search ingest request failed');
-  }
+  });
 
   return noContent();
 }

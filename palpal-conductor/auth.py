@@ -1,7 +1,9 @@
-import os
 import secrets
+
 from fastapi import Header, HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+import secret_files
 
 _bearer = HTTPBearer()
 
@@ -10,12 +12,15 @@ def _constant_time_equals(provided: str, expected: str) -> bool:
     """Compare header values as bytes so non-ASCII input returns False instead of raising."""
     try:
         return secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
-    except (UnicodeEncodeError, TypeError):
+    except UnicodeEncodeError, TypeError:
         return False
 
 
 def _required_secret(name: str) -> str:
-    expected = os.environ.get(name)
+    try:
+        expected = secret_files.get_secret(name)
+    except secret_files.SecretError:
+        expected = None
     if not expected:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

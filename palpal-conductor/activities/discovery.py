@@ -5,6 +5,7 @@ from typing import TypedDict
 
 import db
 import pipeline_settings as settings
+import source_urls
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ def _coerce_filters(f) -> dict:
         try:
             parsed = json.loads(f)
             return parsed if isinstance(parsed, dict) else {}
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             return {}
     return {}
 
@@ -42,7 +43,8 @@ async def get_enabled_sources_by_site(site: str, podcast_id: str | None = None) 
         rows = await pool.fetch(
             "SELECT id::text, url, filters, podcast_id FROM sources "
             "WHERE site = $1 AND enabled = TRUE AND podcast_id = $2",
-            site, podcast_id,
+            site,
+            podcast_id,
         )
     else:
         rows = await pool.fetch(
@@ -51,7 +53,12 @@ async def get_enabled_sources_by_site(site: str, podcast_id: str | None = None) 
             site,
         )
     return [
-        SourceRow(id=str(row["id"]), url=row["url"], filters=_coerce_filters(row["filters"]), podcast_id=row["podcast_id"])
+        SourceRow(
+            id=str(row["id"]),
+            url=source_urls.decrypt_source_url(row["url"], row["id"]),
+            filters=_coerce_filters(row["filters"]),
+            podcast_id=row["podcast_id"],
+        )
         for row in rows
     ]
 
@@ -63,7 +70,12 @@ async def get_source(source_id: str) -> SourceRow | None:
     )
     if not row:
         return None
-    return SourceRow(id=str(row["id"]), url=row["url"], filters=_coerce_filters(row["filters"]), podcast_id=row["podcast_id"])
+    return SourceRow(
+        id=str(row["id"]),
+        url=source_urls.decrypt_source_url(row["url"], row["id"]),
+        filters=_coerce_filters(row["filters"]),
+        podcast_id=row["podcast_id"],
+    )
 
 
 async def apply_discovery_results(
@@ -136,25 +148,30 @@ async def apply_discovery_results(
             try:
                 pub_date = datetime.strptime(pub_date_str, "%Y-%m-%d").date()
             except ValueError:
-                logger.warning(f"Source {source_id}: bad pub_date {pub_date_str!r} for video {video_id}")
+                logger.warning(
+                    f"Source {source_id}: bad pub_date {pub_date_str!r} for video {video_id}"
+                )
 
         should_blacklist = min_duration > 0 and duration is not None and duration < min_duration
         blacklist_reason = (
             f"Auto-blacklisted: duration {duration:.0f}s < minimum {min_duration}s"
-            if should_blacklist else None
+            if should_blacklist
+            else None
         )
-        prepared.append({
-            "video_id": video_id,
-            "title": title,
-            "publication_date": pub_date,
-            "duration": duration,
-            "blacklisted": should_blacklist,
-            "error_message": blacklist_reason,
-        })
+        prepared.append(
+            {
+                "video_id": video_id,
+                "title": title,
+                "publication_date": pub_date,
+                "duration": duration,
+                "blacklisted": should_blacklist,
+                "error_message": blacklist_reason,
+            }
+        )
 
     inserted_ids: dict[str, str] = {}
     for start in range(0, len(prepared), _INSERT_BATCH_SIZE):
-        batch = prepared[start:start + _INSERT_BATCH_SIZE]
+        batch = prepared[start : start + _INSERT_BATCH_SIZE]
         rows = await pool.fetch(
             """
             INSERT INTO episodes (source_id, video_id, title, publication_date, duration_seconds, blacklisted, error_message, status)
@@ -172,10 +189,7 @@ async def apply_discovery_results(
             [row["video_id"] for row in batch],
             [row["title"] for row in batch],
             [row["publication_date"] for row in batch],
-            [
-                None if row["duration"] is None else float(row["duration"])
-                for row in batch
-            ],
+            [None if row["duration"] is None else float(row["duration"]) for row in batch],
             [row["blacklisted"] for row in batch],
             [row["error_message"] for row in batch],
         )
@@ -191,13 +205,9 @@ async def apply_discovery_results(
             auto_blacklisted += 1
             title = row["title"]
             duration = row["duration"]
-            logger.info(
-                f"Auto-blacklisted '{title}' ({duration:.0f}s < {min_duration}s min)"
-            )
+            logger.info(f"Auto-blacklisted '{title}' ({duration:.0f}s < {min_duration}s min)")
         else:
-            new_episodes.append(
-                NewEpisode(episode_id=episode_id, video_id=row["video_id"])
-            )
+            new_episodes.append(NewEpisode(episode_id=episode_id, video_id=row["video_id"]))
 
     logger.info(
         f"Source {source_id}: {len(new_episodes)} new episodes inserted"
@@ -208,7 +218,8 @@ async def apply_discovery_results(
     # and falls below the threshold.
     if min_duration > 0:
         short_video_ids = [
-            e["video_id"] for e in entries
+            e["video_id"]
+            for e in entries
             if e.get("duration") is not None and e["duration"] < min_duration
         ]
         if short_video_ids:
@@ -224,11 +235,14 @@ async def apply_discovery_results(
                   AND blacklisted   = FALSE
                   AND status NOT IN ('processed', 'downloading')
                 """,
-                source_id, short_video_ids,
+                source_id,
+                short_video_ids,
             )
             retro_count = int(retro.split()[-1])
             if retro_count:
-                logger.info(f"Source {source_id}: retroactively blacklisted {retro_count} existing episode(s) (too short)")
+                logger.info(
+                    f"Source {source_id}: retroactively blacklisted {retro_count} existing episode(s) (too short)"
+                )
 
     # Orphan episodes that are no longer present in the source. In-flight
     # episodes are left alone.
@@ -242,11 +256,14 @@ async def apply_discovery_results(
               AND status NOT IN ('downloading', 'orphaned')
               AND blacklisted = FALSE
             """,
-            source_id, all_seen_video_ids,
+            source_id,
+            all_seen_video_ids,
         )
         orphaned_count = int(orphaned.split()[-1])
         if orphaned_count:
-            logger.info(f"Source {source_id}: orphaned {orphaned_count} episode(s) no longer in source")
+            logger.info(
+                f"Source {source_id}: orphaned {orphaned_count} episode(s) no longer in source"
+            )
 
         # Reactivate previously-orphaned episodes that have reappeared (e.g. a
         # transient scrape earlier under-reported the source). Restore to
@@ -265,16 +282,21 @@ async def apply_discovery_results(
               AND video_id = ANY($2)
               AND status = 'orphaned'
             """,
-            source_id, all_seen_video_ids,
+            source_id,
+            all_seen_video_ids,
         )
         reactivated_count = int(reactivated.split()[-1])
         if reactivated_count:
-            logger.info(f"Source {source_id}: reactivated {reactivated_count} previously-orphaned episode(s)")
+            logger.info(
+                f"Source {source_id}: reactivated {reactivated_count} previously-orphaned episode(s)"
+            )
 
     return new_episodes, reactivated_count
 
 
-async def apply_channel_icon(podcast_id: str, thumbnail_url: str, content_type: str, image_bytes: bytes) -> None:
+async def apply_channel_icon(
+    podcast_id: str, thumbnail_url: str, content_type: str, image_bytes: bytes
+) -> None:
     """Store a channel icon fetched by blurb during a discover job. No-op if already current."""
     if not podcast_id or not thumbnail_url or not image_bytes:
         return
@@ -288,6 +310,9 @@ async def apply_channel_icon(podcast_id: str, thumbnail_url: str, content_type: 
         SET image = $1, icon = $2, icon_content_type = $3, updated_at = NOW()
         WHERE id = $4
         """,
-        thumbnail_url, image_bytes, content_type, podcast_id,
+        thumbnail_url,
+        image_bytes,
+        content_type,
+        podcast_id,
     )
     logger.info(f"Updated channel icon for podcast {podcast_id}")

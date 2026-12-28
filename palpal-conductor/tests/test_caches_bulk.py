@@ -3,8 +3,8 @@ from datetime import date
 
 import pytest
 
-import caches
 import activities.discovery as discovery
+import caches
 from activities.discovery import apply_discovery_results
 from tests.fakes import FakePool
 
@@ -38,9 +38,7 @@ def test_bounded_cache_ttl_expiry_and_entry_lru_eviction():
     assert len(cache) == 0
 
     now2 = [0.0]
-    cache2 = caches.BoundedTTLCache(
-        max_entries=3, ttl=10.0, clock=lambda: now2[0]
-    )
+    cache2 = caches.BoundedTTLCache(max_entries=3, ttl=10.0, clock=lambda: now2[0])
     cache2.set("x", "x")
     now2[0] = 5.0
     cache2.set("y", "y")
@@ -179,7 +177,7 @@ async def test_apply_discovery_results_bulk_insert_preserves_order_and_filters(m
         return 60
 
     monkeypatch.setattr(discovery.settings, "get_int", fake_get_int)
-    entries = [
+    entries: list[dict] = [
         {"video_id": "v1", "title": "Good One", "pub_date": "2026-01-02", "duration": 100},
         {"video_id": "v2", "title": "[Private video]", "pub_date": None, "duration": 100},
         {"video_id": "v3", "title": "", "duration": 100},
@@ -198,7 +196,9 @@ async def test_apply_discovery_results_bulk_insert_preserves_order_and_filters(m
     monkeypatch.setattr(discovery.db, "get_pool", lambda: pool)
 
     new_episodes, reactivated = await apply_discovery_results(
-        "src-1", {"title_exclude": ["trailer"]}, entries,
+        "src-1",
+        {"title_exclude": ["trailer"]},
+        entries,
     )
     assert new_episodes == [
         {"episode_id": "ep-1", "video_id": "v1"},
@@ -278,10 +278,12 @@ async def test_apply_discovery_results_counts_only_inserted_conflict_misses(monk
         {"video_id": "new-short", "title": "New Short", "duration": 10},
     ]
     pool = FakePool(
-        fetch_results=[[
-            {"id": "ep-new", "video_id": "brand-new"},
-            {"id": "ep-short", "video_id": "new-short"},
-        ]],
+        fetch_results=[
+            [
+                {"id": "ep-new", "video_id": "brand-new"},
+                {"id": "ep-short", "video_id": "new-short"},
+            ]
+        ],
         execute_result="UPDATE 2",
     )
     monkeypatch.setattr(discovery.db, "get_pool", lambda: pool)

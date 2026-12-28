@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const authState = vi.hoisted(() => ({ cookie: undefined as string | undefined }));
+const revalidateTagMock = vi.hoisted(() => vi.fn());
+
+vi.mock('next/cache', () => ({
+  revalidateTag: revalidateTagMock,
+}));
 
 vi.mock('next/headers', () => ({
   cookies: vi.fn(async () => ({
@@ -265,6 +270,64 @@ describe('admin API proxy route', () => {
     expect(postUrl).toBe('http://conductor.test/admin/podcasts/order');
     expect(postInit.method).toBe('POST');
     expect(postInit.body).toBe(JSON.stringify({ ids: ['a', 'b'] }));
+  });
+
+  it('revalidates public cache tags after successful admin mutations only', async () => {
+    const { GET, POST } = await loadAdminProxy();
+    authState.cookie = await makeAdminToken();
+    const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
+
+    fetchMock.mockResolvedValueOnce(new Response('{"ok":true}', {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    const get = await GET(
+      new NextRequest('https://palpal.example/api/admin/overview'),
+      ctx(['overview']),
+    );
+    expect(get.status).toBe(200);
+    expect(revalidateTagMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(new Response('{"status":"reordered"}', {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    const order = await POST(
+      new NextRequest('https://palpal.example/api/admin/podcasts/order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Host: 'palpal.example',
+          Origin: 'https://palpal.example',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: '{"ids":["a","b"]}',
+      }),
+      ctx(['podcasts', 'order']),
+    );
+    expect(order.status).toBe(200);
+    expect(revalidateTagMock).toHaveBeenCalledTimes(3);
+    expect(revalidateTagMock).toHaveBeenCalledWith('podcasts', 'max');
+    expect(revalidateTagMock).toHaveBeenCalledWith('search', 'max');
+    expect(revalidateTagMock).toHaveBeenCalledWith('chunks', 'max');
+
+    revalidateTagMock.mockClear();
+    fetchMock.mockResolvedValueOnce(new Response('{"error":"bad"}', {
+      status: 500, headers: { 'Content-Type': 'application/json' },
+    }));
+    const failed = await POST(
+      new NextRequest('https://palpal.example/api/admin/podcasts/order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Host: 'palpal.example',
+          Origin: 'https://palpal.example',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: '{}',
+      }),
+      ctx(['podcasts', 'order']),
+    );
+    expect(failed.status).toBe(500);
+    expect(revalidateTagMock).not.toHaveBeenCalled();
   });
 
   it('rejects cross-site admin writes and unexpected upstream content types', async () => {

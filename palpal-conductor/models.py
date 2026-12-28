@@ -1,9 +1,8 @@
-from datetime import date as Date, datetime as DateTime
-from typing import Literal, Optional
+from datetime import date as Date
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-
 
 
 class EpisodeExistsResponse(BaseModel):
@@ -31,10 +30,10 @@ class ChunkResult(BaseModel):
     site: str
     episode_title: str
     video_id: str
-    publication_date: Optional[Date]
-    rank: Optional[float] = None
-    text_highlighted: Optional[str] = None
-    title_highlighted: Optional[str] = None
+    publication_date: Date | None
+    rank: float | None = None
+    text_highlighted: str | None = None
+    title_highlighted: str | None = None
 
 
 class SearchResponse(BaseModel):
@@ -42,7 +41,7 @@ class SearchResponse(BaseModel):
     page: int
     page_size: int
     results: list[ChunkResult]
-    corrected_query: Optional[str] = None
+    corrected_query: str | None = None
     relaxed: bool = False
 
 
@@ -53,20 +52,25 @@ class ChunksResponse(BaseModel):
 
 
 class EpisodeFilter(BaseModel):
-    status: Optional[str] = None       # status, 'attention', 'blacklisted', or 'all'
-    podcast_id: Optional[str] = None
-    site: Optional[str] = None
-    q: Optional[str] = None
+    status: str | None = Field(
+        default=None, max_length=50
+    )  # status, 'attention', 'blacklisted', or 'all'
+    podcast_id: str | None = Field(default=None, max_length=100)
+    site: str | None = Field(default=None, max_length=20)
+    q: str | None = Field(default=None, max_length=500)
 
 
 class BulkActionRequest(BaseModel):
-    episode_ids: list[str] = []
-    action: str  # "retry" | "process" | "delete" | "blacklist" | "unblacklist" | "retranscribe"
+    episode_ids: list[Annotated[str, Field(max_length=100)]] = Field(
+        default_factory=list,
+        max_length=5000,
+    )
+    action: Literal["retry", "process", "delete", "blacklist", "unblacklist", "retranscribe"]
     # When all_matching is true, `filter` resolves the target set server-side
     # instead of shipping every id from the browser. This is what powers
     # "select all N matching" in the admin console.
     all_matching: bool = False
-    filter: Optional[EpisodeFilter] = None
+    filter: EpisodeFilter | None = None
 
 
 class PodcastResult(BaseModel):
@@ -82,7 +86,7 @@ class AnalyticsSearchEvent(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     result_count: int = Field(ge=0, le=1_000_000_000)
     # Single podcast id or comma-separated selection from the search filter.
-    podcast_filter: Optional[str] = Field(default=None, max_length=6000)
+    podcast_filter: str | None = Field(default=None, max_length=6000)
     top_podcast_ids: list[str] = Field(default_factory=list, max_length=10)
     corrected: bool = False
     podcast_scope: Literal["all", "single", "multi"] = "all"
@@ -99,6 +103,6 @@ class AnalyticsFeatureEvent(BaseModel):
 
 class AnalyticsOpenEvent(BaseModel):
     podcast_id: str = Field(min_length=1, max_length=100)
-    episode_id: Optional[UUID] = None
-    chunk_id: Optional[UUID] = None
-    source_site: Optional[str] = Field(default=None, max_length=50)
+    episode_id: UUID | None = None
+    chunk_id: UUID | None = None
+    source_site: str | None = Field(default=None, max_length=50)

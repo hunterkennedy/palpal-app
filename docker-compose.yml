@@ -10,10 +10,30 @@ services:
     pids_limit: 512
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      PALPAL_APP_USER: ${PALPAL_APP_USER:-palpal_app}
+      PALPAL_APP_PASSWORD_FILE: /run/secrets/palpal_app_password
+    # File secrets mount mode 0600, so copy the app-role password to a
+    # postgres-owned file the initdb hook (running as uid postgres) can read.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /tmp/palpal-secrets
+        chmod 700 /tmp/palpal-secrets
+        cp /run/secrets/palpal_app_password /tmp/palpal-secrets/palpal_app_password
+        chown postgres:postgres /tmp/palpal-secrets /tmp/palpal-secrets/palpal_app_password
+        chmod 600 /tmp/palpal-secrets/palpal_app_password
+        export PALPAL_APP_PASSWORD_FILE=/tmp/palpal-secrets/palpal_app_password
+        exec /usr/local/bin/docker-entrypoint.sh postgres
+    secrets:
+      - postgres_password
+      - palpal_app_password
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
     ports:
       - "127.0.0.1:5432:5432"
     logging:
@@ -45,15 +65,23 @@ services:
     mem_limit: 1g
     cpus: 1.0
     pids_limit: 256
+    # Rootless Podman maps the invoking user to this container uid so mounted
+    # mode-0600 secret files are readable by the non-root nextjs user (1001).
+    userns_mode: "keep-id:uid=1001,gid=1001"
     environment:
       - PORT=${APP_PORT:-3001}
       - NODE_ENV=${NODE_ENV:-production}
       - CONDUCTOR_URL=${CONDUCTOR_URL:?Set CONDUCTOR_URL in .env}
-      - CONDUCTOR_ADMIN_KEY=${CONDUCTOR_ADMIN_KEY:?Set CONDUCTOR_ADMIN_KEY in .env}
-      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
-      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
-      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env}
+      - CONDUCTOR_ADMIN_KEY_FILE=/run/secrets/conductor_admin_key
+      - ADMIN_PASSWORD_HASH_FILE=/run/secrets/admin_password_hash
+      - ADMIN_PASSWORD_FILE=/run/secrets/admin_password
+      - JWT_SECRET_FILE=/run/secrets/jwt_secret
       - TRUSTED_PROXY_HEADER=${TRUSTED_PROXY_HEADER:-cf-connecting-ip}
+    secrets:
+      - conductor_admin_key
+      - admin_password_hash
+      - admin_password
+      - jwt_secret
     ports:
       - "127.0.0.1:${APP_PORT:-3001}:${APP_PORT:-3001}"
     depends_on:
@@ -89,8 +117,18 @@ services:
     cpus: 0.5
     pids_limit: 256
     environment:
-      - BLURB_API_KEY=${BLURB_API_KEY:?Set BLURB_API_KEY in .env}
+      - BLURB_API_KEY_FILE=/run/secrets/blurb_api_key
       - CONDUCTOR_URL=${CONDUCTOR_URL:?Set CONDUCTOR_URL in .env}
+    entrypoint:
+      - /bin/sh
+      - -c
+    command:
+      - |
+        set -e
+        export BLURB_API_KEY="$$(cat /run/secrets/blurb_api_key)"
+        exec /docker-entrypoint.sh nginx -g 'daemon off;'
+    secrets:
+      - blurb_api_key
     volumes:
       - ./palpal-worker-gateway/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
     ports:
@@ -125,17 +163,30 @@ services:
     mem_limit: 1g
     cpus: 1.0
     pids_limit: 256
+    userns_mode: "keep-id:uid=1001,gid=1001"
     environment:
-      - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL in .env}
+      - DATABASE_URL_FILE=/run/secrets/database_url
+      - MIGRATION_DATABASE_URL_FILE=/run/secrets/migration_database_url
       - BLURB_URL=${BLURB_URL:-}
-      - BLURB_API_KEY=${BLURB_API_KEY:?Set BLURB_API_KEY in .env}
+      - BLURB_API_KEY_FILE=/run/secrets/blurb_api_key
       - PORT=${CONDUCTOR_PORT:-8000}
-      - CONDUCTOR_ADMIN_KEY=${CONDUCTOR_ADMIN_KEY:?Set CONDUCTOR_ADMIN_KEY in .env}
-      - B2_ENDPOINT_URL=${B2_ENDPOINT_URL:-}
-      - B2_KEY_ID=${B2_KEY_ID:-}
-      - B2_APP_KEY=${B2_APP_KEY:-}
-      - B2_BUCKET=${B2_BUCKET:-}
+      - CONDUCTOR_ADMIN_KEY_FILE=/run/secrets/conductor_admin_key
+      - SOURCE_URL_ENCRYPTION_KEY_FILE=/run/secrets/source_url_encryption_key
+      - B2_ENDPOINT_URL_FILE=/run/secrets/b2_endpoint_url
+      - B2_KEY_ID_FILE=/run/secrets/b2_key_id
+      - B2_APP_KEY_FILE=/run/secrets/b2_app_key
+      - B2_BUCKET_FILE=/run/secrets/b2_bucket
       - B2_DISABLED=${B2_DISABLED:-}
+    secrets:
+      - database_url
+      - migration_database_url
+      - blurb_api_key
+      - conductor_admin_key
+      - source_url_encryption_key
+      - b2_endpoint_url
+      - b2_key_id
+      - b2_app_key
+      - b2_bucket
     ports:
       - "127.0.0.1:${CONDUCTOR_PORT:-8000}:${CONDUCTOR_PORT:-8000}"
     extra_hosts:
@@ -158,6 +209,36 @@ services:
     networks:
       - data
       - web
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  palpal_app_password:
+    file: ./secrets/palpal_app_password
+  database_url:
+    file: ./secrets/database_url
+  migration_database_url:
+    file: ./secrets/migration_database_url
+  conductor_admin_key:
+    file: ./secrets/conductor_admin_key
+  source_url_encryption_key:
+    file: ./secrets/source_url_encryption_key
+  blurb_api_key:
+    file: ./secrets/blurb_api_key
+  jwt_secret:
+    file: ./secrets/jwt_secret
+  admin_password_hash:
+    file: ./secrets/admin_password_hash
+  admin_password:
+    file: ./secrets/admin_password
+  b2_endpoint_url:
+    file: ./secrets/b2_endpoint_url
+  b2_key_id:
+    file: ./secrets/b2_key_id
+  b2_app_key:
+    file: ./secrets/b2_app_key
+  b2_bucket:
+    file: ./secrets/b2_bucket
 
 volumes:
   postgres_data:

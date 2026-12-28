@@ -12,7 +12,9 @@ def test_normalize_query_rejects_pii_and_sensitive_patterns():
 def test_normalize_query_normalizes_and_truncates():
     assert normalize_query("  Hello\x00   WORLD  ") == "hello world"
     long_query = "a" * 300
-    assert len(normalize_query(long_query)) == 200
+    normalized = normalize_query(long_query)
+    assert normalized is not None
+    assert len(normalized) == 200
     assert normalize_query("") is None
 
 

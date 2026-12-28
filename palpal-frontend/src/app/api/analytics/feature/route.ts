@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { verifyAdminToken } from '@/lib/auth';
 import { checkRateLimit, getClientIp } from '@/lib/validation';
 import { readBodyWithLimit } from '@/lib/body';
+import { scheduleAfterResponse } from '@/lib/after';
+import { getSecret } from '@/lib/serverSecrets';
 
 const CONDUCTOR_URL = process.env.CONDUCTOR_URL;
-const ADMIN_KEY = process.env.CONDUCTOR_ADMIN_KEY;
 
 // Keep in sync with ALLOWED_FEATURE_ACTIONS in palpal-conductor/analytics.py.
 // The conductor enforces the same allowlist; rejecting here avoids a pointless
@@ -91,27 +92,32 @@ export async function POST(request: NextRequest) {
   }
   if (!parsed.success) return noContent();
 
+  const ADMIN_KEY = getSecret('CONDUCTOR_ADMIN_KEY');
   if (!CONDUCTOR_URL || !ADMIN_KEY) return noContent();
 
-  try {
-    const res = await fetch(`${CONDUCTOR_URL}/analytics/feature`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${ADMIN_KEY}`,
-        'Content-Type': 'application/json',
-        'X-Forwarded-For': ip,
-      },
-      body: JSON.stringify(parsed.data),
-      cache: 'no-store',
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) {
-      // Status only: never log the event body.
-      console.warn('Analytics feature ingest failed', res.status);
+  const payload = JSON.stringify(parsed.data);
+
+  scheduleAfterResponse(async () => {
+    try {
+      const res = await fetch(`${CONDUCTOR_URL}/analytics/feature`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ADMIN_KEY}`,
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': ip,
+        },
+        body: payload,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        // Status only: never log the event body.
+        console.warn('Analytics feature ingest failed', res.status);
+      }
+    } catch {
+      console.warn('Analytics feature ingest request failed');
     }
-  } catch {
-    console.warn('Analytics feature ingest request failed');
-  }
+  });
 
   return noContent();
 }

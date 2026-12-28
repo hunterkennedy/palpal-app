@@ -25,6 +25,7 @@ from typing import Any
 import caches
 import db
 import pipeline_settings as settings
+import source_urls
 from activities.discovery import apply_discovery_results
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ def _coerce_filters(value: Any) -> dict:
             if isinstance(parsed, str):
                 parsed = json.loads(parsed)
                 return parsed if isinstance(parsed, dict) else {}
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             return {}
     return {}
 
@@ -163,7 +164,11 @@ async def build_reconcile_plan(
     even if the feed changes before they press Apply.
     """
     pool = db.get_pool()
-    filters = _coerce_filters(candidate_filters) if candidate_filters is not None else _coerce_filters(source.get("filters"))
+    filters = (
+        _coerce_filters(candidate_filters)
+        if candidate_filters is not None
+        else _coerce_filters(source.get("filters"))
+    )
     title_exclude = [str(value).lower() for value in (filters or {}).get("title_exclude", [])]
     min_duration = await settings.get_int("min_episode_duration_seconds")
 
@@ -189,8 +194,11 @@ async def build_reconcile_plan(
 
     by_title_date = _index_one(
         existing_rows,
-        lambda row: (normalize_title(row["title"]), row["pub_date"])
-        if normalize_title(row["title"]) and row["pub_date"] else None,
+        lambda row: (
+            (normalize_title(row["title"]), row["pub_date"])
+            if normalize_title(row["title"]) and row["pub_date"]
+            else None
+        ),
     )
     by_title = _index_one(
         existing_rows,
@@ -199,8 +207,11 @@ async def build_reconcile_plan(
 
     entry_by_title_date = _index_one(
         items,
-        lambda item: (normalize_title(item["title"]), item["pub_date"])
-        if normalize_title(item["title"]) and item["pub_date"] else None,
+        lambda item: (
+            (normalize_title(item["title"]), item["pub_date"])
+            if normalize_title(item["title"]) and item["pub_date"]
+            else None
+        ),
     )
     entry_by_title = _index_one(
         items,
@@ -226,13 +237,15 @@ async def build_reconcile_plan(
     would_reactivate = 0
 
     def note_ambiguous(item: dict, reason: str) -> None:
-        ambiguous.append({
-            "video_id": item["video_id"],
-            "title": item["title"],
-            "pub_date": item["pub_date"],
-            "duration": item["duration"],
-            "reason": reason,
-        })
+        ambiguous.append(
+            {
+                "video_id": item["video_id"],
+                "title": item["title"],
+                "pub_date": item["pub_date"],
+                "duration": item["duration"],
+                "reason": reason,
+            }
+        )
 
     def add_match(row_position: int, item_position: int, how: str) -> bool:
         nonlocal matched_exact, matched_canonical, matched_title_date, matched_title
@@ -243,7 +256,8 @@ async def build_reconcile_plan(
         new_video_id = item["video_id"]
 
         conflicts = [
-            other for other in by_id.get(new_video_id, [])
+            other
+            for other in by_id.get(new_video_id, [])
             if other != row_position and other not in used_rows
         ]
         if conflicts:
@@ -286,16 +300,18 @@ async def build_reconcile_plan(
         else:
             matched_title += 1
 
-        matches.append({
-            "episode_id": row["id"],
-            "old_video_id": row["video_id"],
-            "new_video_id": new_video_id,
-            "title": final_title,
-            "title_changed": title_changed,
-            "pub_date": final_pub_date,
-            "duration": final_duration,
-            "how": how,
-        })
+        matches.append(
+            {
+                "episode_id": row["id"],
+                "old_video_id": row["video_id"],
+                "new_video_id": new_video_id,
+                "title": final_title,
+                "title_changed": title_changed,
+                "pub_date": final_pub_date,
+                "duration": final_duration,
+                "how": how,
+            }
+        )
         return True
 
     for item_position, item in enumerate(items):
@@ -328,7 +344,9 @@ async def build_reconcile_plan(
         title = normalize_title(item["title"])
         if title and item["pub_date"]:
             key = (title, item["pub_date"])
-            row_candidates = [position for position in by_title_date.get(key, []) if position not in used_rows]
+            row_candidates = [
+                position for position in by_title_date.get(key, []) if position not in used_rows
+            ]
             item_candidates = entry_by_title_date.get(key, [])
             if len(row_candidates) == 1 and len(item_candidates) == 1:
                 add_match(row_candidates[0], item_position, "title_date")
@@ -341,7 +359,9 @@ async def build_reconcile_plan(
         #    otherwise a date mismatch should prevent an automatic merge.
         if title:
             title_by_title = entry_by_title.get(title, [])
-            row_candidates = [position for position in by_title.get(title, []) if position not in used_rows]
+            row_candidates = [
+                position for position in by_title.get(title, []) if position not in used_rows
+            ]
             if len(title_by_title) == 1 and len(row_candidates) == 1:
                 row_position = row_candidates[0]
                 row = existing_rows[row_position]
@@ -370,7 +390,8 @@ async def build_reconcile_plan(
         adds.append(item)
 
     orphan_candidates = [
-        row for position, row in enumerate(existing_rows)
+        row
+        for position, row in enumerate(existing_rows)
         if position not in used_rows and not row["blacklisted"]
     ]
 
@@ -415,199 +436,199 @@ async def build_reconcile_plan(
 async def apply_source_rebind(source_id: str, job_id: str, *, auto_queue: bool = True) -> dict:
     """Apply a source-rebind preview snapshot in one transaction."""
     pool = db.get_pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            job = await conn.fetchrow(
-                """
-                SELECT id::text, kind, status, payload, result,
-                       created_at, finished_at
-                FROM jobs
-                WHERE id = $1::uuid
-                FOR UPDATE
-                """,
-                job_id,
-            )
-            if not job:
-                raise SourceRebindError("Preview job not found")
-            if job["kind"] != "discover" or job["status"] != "completed":
-                raise SourceRebindError("Preview job is not a completed discovery job")
+    async with pool.acquire() as conn, conn.transaction():
+        job = await conn.fetchrow(
+            """
+            SELECT id::text, kind, status, payload, result,
+                   created_at, finished_at
+            FROM jobs
+            WHERE id = $1::uuid
+            FOR UPDATE
+            """,
+            job_id,
+        )
+        if not job:
+            raise SourceRebindError("Preview job not found")
+        if job["kind"] != "discover" or job["status"] != "completed":
+            raise SourceRebindError("Preview job is not a completed discovery job")
 
-            payload = job["payload"] or {}
-            result = job["result"] or {}
-            if not payload.get("reconcile") or not payload.get("dry_run"):
-                raise SourceRebindError("That job is not a source-rebind preview")
-            if result.get("applied_at"):
-                raise SourceRebindError("That preview has already been applied")
+        payload = source_urls.decrypt_job_payload(job_id, job["payload"] or {})
+        result = source_urls.decrypt_job_result(job_id, job["result"] or {})
+        if not payload.get("reconcile") or not payload.get("dry_run"):
+            raise SourceRebindError("That job is not a source-rebind preview")
+        if result.get("applied_at"):
+            raise SourceRebindError("That preview has already been applied")
 
-            # _summarize_dry_run stores the plan directly as the job result so
-            # the admin drawer can read its fields at the top level. Older/test
-            # snapshots may wrap it under "plan"; accept both shapes.
-            plan = result.get("plan") if isinstance(result.get("plan"), dict) else result
-            if not isinstance(plan, dict) or plan.get("kind") != "source_rebind":
-                raise SourceRebindError("Preview result is missing its rebind plan")
-            if plan.get("source_id") != source_id:
-                raise SourceRebindError("Preview belongs to a different source")
+        # _summarize_dry_run stores the plan directly as the job result so
+        # the admin drawer can read its fields at the top level. Older/test
+        # snapshots may wrap it under "plan"; accept both shapes.
+        plan = result.get("plan") if isinstance(result.get("plan"), dict) else result
+        if not isinstance(plan, dict) or plan.get("kind") != "source_rebind":
+            raise SourceRebindError("Preview result is missing its rebind plan")
+        if plan.get("source_id") != source_id:
+            raise SourceRebindError("Preview belongs to a different source")
 
-            source = await conn.fetchrow(
-                """
-                SELECT id::text, podcast_id, name, site, url, enabled, filters
-                FROM sources
-                WHERE id = $1::uuid
-                FOR UPDATE
-                """,
-                source_id,
-            )
-            if not source:
-                raise SourceRebindError("Source no longer exists")
+        source = await conn.fetchrow(
+            """
+            SELECT id::text, podcast_id, name, site, url, enabled, filters
+            FROM sources
+            WHERE id = $1::uuid
+            FOR UPDATE
+            """,
+            source_id,
+        )
+        if not source:
+            raise SourceRebindError("Source no longer exists")
 
-            current = plan.get("from") or {}
-            if source["site"] != current.get("site") or source["url"] != current.get("url"):
-                raise SourceRebindError(
-                    "Source URL/site changed after this preview was created; run the preview again"
-                )
-
-            active = await conn.fetchval(
-                """
-                SELECT 1
-                FROM jobs
-                WHERE kind = 'discover'
-                  AND status IN ('pending', 'claimed')
-                  AND source_id = $1::uuid
-                LIMIT 1
-                """,
-                source_id,
-            )
-            if active:
-                raise SourceRebindError("A discovery job is already running for this source")
-
-            newer_discovery = await conn.fetchval(
-                """
-                SELECT 1
-                FROM jobs
-                WHERE kind = 'discover'
-                  AND status = 'completed'
-                  AND source_id = $1::uuid
-                  AND id != $2::uuid
-                  AND COALESCE(finished_at, created_at) > COALESCE($3::timestamptz, $4::timestamptz)
-                LIMIT 1
-                """,
-                source_id,
-                job_id,
-                job["finished_at"],
-                job["created_at"],
-            )
-            if newer_discovery:
-                raise SourceRebindError(
-                    "A newer discovery result arrived after this preview; run the preview again"
-                )
-
-            active_process = await conn.fetchval(
-                """
-                SELECT 1
-                FROM jobs j
-                JOIN episodes e ON e.id = j.episode_id
-                WHERE j.kind = 'process'
-                  AND j.status IN ('pending', 'claimed')
-                  AND e.source_id = $1::uuid
-                LIMIT 1
-                """,
-                source_id,
-            )
-            if active_process:
-                raise SourceRebindError(
-                    "This source has pending/active process jobs; wait for them to finish and preview again"
-                )
-
-            target = plan.get("to") or {}
-            raw_target_filters = target.get("filters")
-            target_filters = (
-                _coerce_filters(raw_target_filters)
-                if raw_target_filters is not None
-                else _coerce_filters(source["filters"])
+        current = plan.get("from") or {}
+        current_source_url = source_urls.decrypt_source_url(source["url"], source_id)
+        if source["site"] != current.get("site") or current_source_url != current.get("url"):
+            raise SourceRebindError(
+                "Source URL/site changed after this preview was created; run the preview again"
             )
 
+        active = await conn.fetchval(
+            """
+            SELECT 1
+            FROM jobs
+            WHERE kind = 'discover'
+              AND status IN ('pending', 'claimed')
+              AND source_id = $1::uuid
+            LIMIT 1
+            """,
+            source_id,
+        )
+        if active:
+            raise SourceRebindError("A discovery job is already running for this source")
+
+        newer_discovery = await conn.fetchval(
+            """
+            SELECT 1
+            FROM jobs
+            WHERE kind = 'discover'
+              AND status = 'completed'
+              AND source_id = $1::uuid
+              AND id != $2::uuid
+              AND COALESCE(finished_at, created_at) > COALESCE($3::timestamptz, $4::timestamptz)
+            LIMIT 1
+            """,
+            source_id,
+            job_id,
+            job["finished_at"],
+            job["created_at"],
+        )
+        if newer_discovery:
+            raise SourceRebindError(
+                "A newer discovery result arrived after this preview; run the preview again"
+            )
+
+        active_process = await conn.fetchval(
+            """
+            SELECT 1
+            FROM jobs j
+            JOIN episodes e ON e.id = j.episode_id
+            WHERE j.kind = 'process'
+              AND j.status IN ('pending', 'claimed')
+              AND e.source_id = $1::uuid
+            LIMIT 1
+            """,
+            source_id,
+        )
+        if active_process:
+            raise SourceRebindError(
+                "This source has pending/active process jobs; wait for them to finish and preview again"
+            )
+
+        target = plan.get("to") or {}
+        raw_target_filters = target.get("filters")
+        target_filters = (
+            _coerce_filters(raw_target_filters)
+            if raw_target_filters is not None
+            else _coerce_filters(source["filters"])
+        )
+
+        await conn.execute(
+            """
+            UPDATE sources
+            SET name = $1,
+                site = $2,
+                url = $3,
+                enabled = $4,
+                filters = $5::jsonb,
+                updated_at = NOW()
+            WHERE id = $6::uuid
+            """,
+            target.get("name") or source["name"],
+            target["site"],
+            source_urls.encrypt_source_url(target["url"], source_id),
+            source["enabled"] if target.get("enabled") is None else bool(target["enabled"]),
+            target_filters,
+            source_id,
+        )
+
+        for match in plan.get("matches", []):
             await conn.execute(
                 """
-                UPDATE sources
-                SET name = $1,
-                    site = $2,
-                    url = $3,
-                    enabled = $4,
-                    filters = $5::jsonb,
+                UPDATE episodes
+                SET video_id = $2,
+                    title = $3,
+                    publication_date = $4::text::date,
+                    duration_seconds = $5,
+                    status = CASE WHEN status = 'failed' THEN 'discovered' ELSE status END,
+                    error_message = CASE WHEN status = 'failed' THEN NULL ELSE error_message END,
                     updated_at = NOW()
-                WHERE id = $6::uuid
-                """,
-                target.get("name") or source["name"],
-                target["site"],
-                target["url"],
-                source["enabled"] if target.get("enabled") is None else bool(target["enabled"]),
-                target_filters,
-                source_id,
-            )
-
-            for match in plan.get("matches", []):
-                await conn.execute(
-                    """
-                    UPDATE episodes
-                    SET video_id = $2,
-                        title = $3,
-                        publication_date = $4::text::date,
-                        duration_seconds = $5,
-                        status = CASE WHEN status = 'failed' THEN 'discovered' ELSE status END,
-                        error_message = CASE WHEN status = 'failed' THEN NULL ELSE error_message END,
-                        updated_at = NOW()
-                    WHERE id = $1::uuid
-                    """,
-                    match["episode_id"],
-                    match["new_video_id"],
-                    match["title"],
-                    match["pub_date"],
-                    match["duration"],
-                )
-                await conn.execute(
-                    """
-                    UPDATE transcript_chunks
-                    SET video_id = $2,
-                        episode_title = $3,
-                        publication_date = $4::text::date
-                    WHERE episode_id = $1::uuid
-                    """,
-                    match["episode_id"],
-                    match["new_video_id"],
-                    match["title"],
-                    match["pub_date"],
-                )
-            retried = int((plan.get("metadata") or {}).get("failed_retried") or 0)
-
-            new_episodes, reactivated = await apply_discovery_results(
-                source_id,
-                target_filters,
-                plan.get("entries", []),
-                conn=conn,
-            )
-
-            counts = {
-                "source_id": source_id,
-                "matched": int(plan.get("matched") or 0),
-                "rebound": int((plan.get("metadata") or {}).get("video_id_rebound") or 0),
-                "added": len(new_episodes),
-                "orphaned": int(plan.get("would_orphan") or 0),
-                "reactivated": int(reactivated),
-                "retried": retried,
-                "metadata": plan.get("metadata") or {},
-            }
-            await conn.execute(
-                """
-                UPDATE jobs
-                SET result = result || jsonb_build_object(
-                    'applied_at', to_jsonb(NOW()),
-                    'applied_counts', $2::jsonb
-                )
                 WHERE id = $1::uuid
                 """,
-                job_id,
-                counts,
+                match["episode_id"],
+                match["new_video_id"],
+                match["title"],
+                match["pub_date"],
+                match["duration"],
             )
+            await conn.execute(
+                """
+                UPDATE transcript_chunks
+                SET video_id = $2,
+                    episode_title = $3,
+                    publication_date = $4::text::date
+                WHERE episode_id = $1::uuid
+                """,
+                match["episode_id"],
+                match["new_video_id"],
+                match["title"],
+                match["pub_date"],
+            )
+        retried = int((plan.get("metadata") or {}).get("failed_retried") or 0)
+
+        new_episodes, reactivated = await apply_discovery_results(
+            source_id,
+            target_filters,
+            plan.get("entries", []),
+            conn=conn,
+        )
+
+        counts = {
+            "source_id": source_id,
+            "matched": int(plan.get("matched") or 0),
+            "rebound": int((plan.get("metadata") or {}).get("video_id_rebound") or 0),
+            "added": len(new_episodes),
+            "orphaned": int(plan.get("would_orphan") or 0),
+            "reactivated": int(reactivated),
+            "retried": retried,
+            "metadata": plan.get("metadata") or {},
+        }
+        await conn.execute(
+            """
+            UPDATE jobs
+            SET result = result || jsonb_build_object(
+                'applied_at', to_jsonb(NOW()),
+                'applied_counts', $2::jsonb
+            )
+            WHERE id = $1::uuid
+            """,
+            job_id,
+            counts,
+        )
 
     caches.bust_podcasts_cache()
 
@@ -615,10 +636,15 @@ async def apply_source_rebind(source_id: str, job_id: str, *, auto_queue: bool =
         # Imported lazily to avoid a circular import: pipeline imports this
         # module for the preview-side helper.
         from pipeline import wakeup_worker
+
         wakeup_worker()
 
     logger.info(
         "Source %s rebound: %d matched, %d added, %d orphaned, %d retried",
-        source_id, counts["matched"], counts["added"], counts["orphaned"], counts["retried"],
+        source_id,
+        counts["matched"],
+        counts["added"],
+        counts["orphaned"],
+        counts["retried"],
     )
     return counts

@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { verifyAdminToken } from '@/lib/auth';
 import { checkRateLimit, getClientIp } from '@/lib/validation';
 import { readBodyWithLimit } from '@/lib/body';
+import { scheduleAfterResponse } from '@/lib/after';
+import { getSecret } from '@/lib/serverSecrets';
 
 const CONDUCTOR_URL = process.env.CONDUCTOR_URL;
-const ADMIN_KEY = process.env.CONDUCTOR_ADMIN_KEY;
 
 const openEventSchema = z.object({
   podcast_id: z.string().min(1).max(100),
@@ -68,26 +69,31 @@ export async function POST(request: NextRequest) {
   }
   if (!parsed.success) return noContent();
 
+  const ADMIN_KEY = getSecret('CONDUCTOR_ADMIN_KEY');
   if (!CONDUCTOR_URL || !ADMIN_KEY) return noContent();
 
-  try {
-    const res = await fetch(`${CONDUCTOR_URL}/analytics/open`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${ADMIN_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(parsed.data),
-      cache: 'no-store',
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) {
-      // Status only: never log the request body.
-      console.warn('Analytics open ingest failed', res.status);
+  const payload = JSON.stringify(parsed.data);
+
+  scheduleAfterResponse(async () => {
+    try {
+      const res = await fetch(`${CONDUCTOR_URL}/analytics/open`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ADMIN_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: payload,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        // Status only: never log the request body.
+        console.warn('Analytics open ingest failed', res.status);
+      }
+    } catch {
+      console.warn('Analytics open ingest request failed');
     }
-  } catch {
-    console.warn('Analytics open ingest request failed');
-  }
+  });
 
   return noContent();
 }

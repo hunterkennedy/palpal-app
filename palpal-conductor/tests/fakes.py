@@ -1,5 +1,5 @@
-from contextlib import asynccontextmanager
 from collections import deque
+from contextlib import asynccontextmanager
 
 
 class FakePool:

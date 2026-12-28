@@ -4,6 +4,7 @@ from search_utils import build_relaxed_plan, highlight_text, parse_query
 def test_phrase_query_expands_contractions_and_combines_quotes():
     plan = parse_query('"there\'s multiple"')
     assert plan.has_positive_phrase is True
+    assert plan.tsquery is not None
     assert "'there' <-> 'multipl'" in plan.tsquery
     assert "'there' <-> 'is' <-> 'multipl'" in plan.tsquery
     assert "'there' <-> 'are' <-> 'multipl'" in plan.tsquery
@@ -29,6 +30,7 @@ def test_prefix_relaxed_plan():
     plan = parse_query("marshm")
     assert plan.relaxed_tsquery == "'marshm':*"
     relaxed = build_relaxed_plan(plan)
+    assert relaxed is not None
     assert relaxed.tsquery == "'marshm':*"
     assert relaxed.highlight.prefix_terms == ("marshm",)
     assert highlight_text("marshmallow marshmallows", relaxed.highlight) == (

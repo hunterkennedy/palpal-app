@@ -70,9 +70,7 @@ def _setup(monkeypatch, tmp_path, sql_files, conn):
 
 def _insert_calls(conn):
     return [
-        (sql, args)
-        for sql, args in conn.execute_calls
-        if "INSERT INTO schema_migrations" in sql
+        (sql, args) for sql, args in conn.execute_calls if "INSERT INTO schema_migrations" in sql
     ]
 
 
@@ -132,17 +130,17 @@ async def test_new_migration_is_applied_and_checksum_recorded(monkeypatch, tmp_p
 
     assert _applied_sql_calls(conn) == [(sql, ())]
     assert _insert_calls(conn) == [
-        ("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)",
-         ("001_widgets.sql", _sha256(sql)))
+        (
+            "INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)",
+            ("001_widgets.sql", _sha256(sql)),
+        )
     ]
 
 
 @pytest.mark.asyncio
 async def test_unchanged_applied_migrations_pass_without_reapplying(monkeypatch, tmp_path):
     sql = "SELECT 1;"
-    conn = FakeMigrationConn(
-        applied_rows=[{"name": "001_init.sql", "checksum": _sha256(sql)}]
-    )
+    conn = FakeMigrationConn(applied_rows=[{"name": "001_init.sql", "checksum": _sha256(sql)}])
     _setup(monkeypatch, tmp_path, {"001_init.sql": sql}, conn)
 
     await db_migrations.run_migrations()
@@ -156,9 +154,7 @@ async def test_unchanged_applied_migrations_pass_without_reapplying(monkeypatch,
 @pytest.mark.asyncio
 async def test_legacy_applied_migration_without_checksum_is_backfilled(monkeypatch, tmp_path):
     sql = "SELECT 1;"
-    conn = FakeMigrationConn(
-        applied_rows=[{"name": "001_init.sql", "checksum": None}]
-    )
+    conn = FakeMigrationConn(applied_rows=[{"name": "001_init.sql", "checksum": None}])
     _setup(monkeypatch, tmp_path, {"001_init.sql": sql}, conn)
 
     await db_migrations.run_migrations()
@@ -166,8 +162,10 @@ async def test_legacy_applied_migration_without_checksum_is_backfilled(monkeypat
     assert _applied_sql_calls(conn) == []
     assert _insert_calls(conn) == []
     assert _backfill_calls(conn) == [
-        ("UPDATE schema_migrations SET checksum = $1 WHERE name = $2",
-         (_sha256(sql), "001_init.sql"))
+        (
+            "UPDATE schema_migrations SET checksum = $1 WHERE name = $2",
+            (_sha256(sql), "001_init.sql"),
+        )
     ]
 
 
@@ -175,9 +173,7 @@ async def test_legacy_applied_migration_without_checksum_is_backfilled(monkeypat
 async def test_modified_applied_migration_refuses_to_start(monkeypatch, tmp_path):
     original = "DROP TABLE old_thing;"
     modified = "DROP TABLE something_else;"
-    conn = FakeMigrationConn(
-        applied_rows=[{"name": "001_drop.sql", "checksum": _sha256(original)}]
-    )
+    conn = FakeMigrationConn(applied_rows=[{"name": "001_drop.sql", "checksum": _sha256(original)}])
     _setup(monkeypatch, tmp_path, {"001_drop.sql": modified}, conn)
 
     with pytest.raises(db_migrations.MigrationChecksumMismatchError) as exc_info:

@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime, timezone
+from datetime import date
 
 import pytest
 
@@ -7,9 +7,12 @@ import caches
 import main
 from tests.fakes import FakePool
 
+CHUNK_ID = "00000000-0000-0000-0000-0000000000e2"
+
 
 def client():
     import httpx
+
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app),
         base_url="http://test",
@@ -58,10 +61,12 @@ async def test_search_success_passes_filters_and_returns_results(monkeypatch):
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)
 
     original_fetch = pool.fetch
+
     async def capture_fetch(sql, *args):
         seen["args"] = args
         seen["sql"] = sql
         return await original_fetch(sql, *args)
+
     monkeypatch.setattr(pool, "fetch", capture_fetch)
 
     async with client() as c:
@@ -151,10 +156,12 @@ async def test_search_relaxed_fallback_uses_prefix_terms(monkeypatch):
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)
 
     original_fetch = pool.fetch
+
     async def capture_fetch(sql, *args):
         seen["sql"] = sql
         seen["args"] = args
         return await original_fetch(sql, *args)
+
     monkeypatch.setattr(pool, "fetch", capture_fetch)
 
     async with client() as c:
@@ -170,7 +177,8 @@ async def test_search_relaxed_fallback_uses_prefix_terms(monkeypatch):
 
 def test_correctable_words_and_replacement_preserve_syntax():
     assert main._correctable_words('"there\'s multiple" eating -poop OR smores') == [
-        "eating", "smores"
+        "eating",
+        "smores",
     ]
     corrected = main._apply_query_corrections(
         '"helo wrld" -helo helo OR wrld',
@@ -188,22 +196,26 @@ async def test_search_uses_phrase_highlighter_and_boundary_edge_plan(monkeypatch
 
     monkeypatch.setattr(main, "correct_query", fake_correct)
     pool = FakePool(
-        fetch_results=[[
-            chunk_row(
-                text="There's multiple things",
-                text_highlighted="ignored",
-            )
-        ]],
+        fetch_results=[
+            [
+                chunk_row(
+                    text="There's multiple things",
+                    text_highlighted="ignored",
+                )
+            ]
+        ],
         fetchrow_results=[{"count": 1}],
         fetchval_results=[10],  # phrase is selective enough to check boundaries
     )
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)
 
     original_fetch = pool.fetch
+
     async def capture_fetch(sql, *args):
         seen["sql"] = sql
         seen["args"] = args
         return await original_fetch(sql, *args)
+
     monkeypatch.setattr(pool, "fetch", capture_fetch)
 
     async with client() as c:
@@ -224,13 +236,16 @@ def test_format_search_rows_extends_text_for_boundary_phrase():
     from search_utils import parse_query
 
     plan = parse_query('"Blue Peanut Yeah"')
-    rows = [chunk_row(
-        text="This is Big Blue Peanut.",
-        next_context="Yeah. He is cute.",
-        episode_title="Title",
-    )]
+    rows = [
+        chunk_row(
+            text="This is Big Blue Peanut.",
+            next_context="Yeah. He is cute.",
+            episode_title="Title",
+        )
+    ]
     results = main._format_search_rows(rows, plan.highlight)
     assert results[0].text == "This is Big Blue Peanut. Yeah. He is cute."
+    assert results[0].text_highlighted is not None
     assert "<mark>Blue Peanut. Yeah</mark>" in results[0].text_highlighted
     assert results[0].title_highlighted == "Title"
 
@@ -245,34 +260,36 @@ async def test_chunks_returns_context_window_and_flags(monkeypatch):
     pool = FakePool(fetch_results=[rows])
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)
     async with client() as c:
-        res = await c.get("/chunks?chunk_id=chunk-2&radius=1")
+        res = await c.get(f"/chunks?chunk_id={CHUNK_ID}&radius=1")
     assert res.status_code == 200
     body = res.json()
     assert [c["id"] for c in body["chunks"]] == ["c1", "c2", "c3"]
     assert body["has_more_before"] is True
     assert body["has_more_after"] is True
-    assert pool.fetch_calls[0][1] == ("chunk-2", 1)
+    assert pool.fetch_calls[0][1] == (CHUNK_ID, 1)
 
 
 @pytest.mark.asyncio
 async def test_chunks_returns_404_when_not_found(monkeypatch):
     monkeypatch.setattr(main.db, "get_pool", lambda: FakePool(fetch_results=[[]]))
     async with client() as c:
-        res = await c.get("/chunks?chunk_id=missing&radius=2")
+        res = await c.get("/chunks?chunk_id=00000000-0000-0000-0000-0000000000ff&radius=2")
     assert res.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_podcasts_lists_and_caches_public_config(monkeypatch):
     caches.bust_podcasts_cache()
-    rows = [{
-        "id": "pal",
-        "display_name": "Podcast About List",
-        "image": "https://img.example/icon.jpg",
-        "has_icon": True,
-        "social_sections": [{"title": "Links", "links": []}],
-        "display_order": 1,
-    }]
+    rows = [
+        {
+            "id": "pal",
+            "display_name": "Podcast About List",
+            "image": "https://img.example/icon.jpg",
+            "has_icon": True,
+            "social_sections": [{"title": "Links", "links": []}],
+            "display_order": 1,
+        }
+    ]
     pool = FakePool(fetch_results=[rows])
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)
     try:
@@ -291,11 +308,13 @@ async def test_podcasts_lists_and_caches_public_config(monkeypatch):
 @pytest.mark.asyncio
 async def test_podcast_image_serves_safe_types_and_rejects_unsafe(monkeypatch):
     png = b"\x89PNG\r\n\x1a\nfake"
-    pool = FakePool(fetchrow_results=[
-        {"icon": png, "icon_content_type": "image/png; charset=binary"},
-        {"icon": b"<svg>", "icon_content_type": "image/svg+xml"},
-        None,
-    ])
+    pool = FakePool(
+        fetchrow_results=[
+            {"icon": png, "icon_content_type": "image/png; charset=binary"},
+            {"icon": b"<svg>", "icon_content_type": "image/svg+xml"},
+            None,
+        ]
+    )
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)
     async with client() as c:
         ok = await c.get("/podcasts/pal/image")
@@ -318,6 +337,83 @@ async def test_episode_exists_check(monkeypatch):
         missing = await c.get("/episodes/check", params={"video_id": "vid2"})
     assert found.json() == {"exists": True}
     assert missing.json() == {"exists": False}
+
+
+@pytest.mark.asyncio
+async def test_public_episodes_catalog_is_not_exposed():
+    async with client() as c:
+        res = await c.get("/episodes", params={"page": 1, "page_size": 50})
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_admin_episodes_catalog_pagination_bounds_and_shape(monkeypatch):
+    monkeypatch.setenv("CONDUCTOR_ADMIN_KEY", "admin-secret")
+    headers = {"Authorization": "Bearer admin-secret"}
+    episode_row = {
+        "id": "e1",
+        "video_id": "v1",
+        "title": "Episode 1",
+        "publication_date": date(2026, 1, 1),
+        "status": "processed",
+        "error_message": None,
+        "blacklisted": False,
+        "podcast_id": "pal",
+        "podcast_name": "PAL",
+        "source_name": "SRC",
+        "site": "youtube",
+        "duration_seconds": 100.0,
+        "created_at": None,
+        "updated_at": None,
+        "active_job_id": None,
+        "active_job_status": None,
+        "active_job_worker": None,
+        "active_job_claimed_at": None,
+        "active_job_created_at": None,
+        "active_job_progress": None,
+        "active_job_attempts": None,
+        "active_job_priority": None,
+    }
+    pool = FakePool(
+        fetch_results=[[episode_row], [{"status": "processed", "n": 1, "bl": 0}]],
+        fetchrow_results=[{"count": 1}],
+    )
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    async with client() as c:
+        ok = await c.get(
+            "/admin/episodes",
+            params={"page": 2, "page_size": 5},
+            headers=headers,
+        )
+        bad_page = await c.get(
+            "/admin/episodes",
+            params={"page": 0},
+            headers=headers,
+        )
+        too_big = await c.get(
+            "/admin/episodes",
+            params={"page_size": 201},
+            headers=headers,
+        )
+        too_small = await c.get(
+            "/admin/episodes",
+            params={"page_size": 0},
+            headers=headers,
+        )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert set(body) == {"episodes", "total", "page", "page_size", "counts"}
+    assert body["page"] == 2
+    assert body["page_size"] == 5
+    assert body["total"] == 1
+    assert body["episodes"][0]["id"] == "e1"
+    assert bad_page.status_code == 422
+    assert too_big.status_code == 422
+    assert too_small.status_code == 422
+    # The limited query received LIMIT 5 OFFSET 5 as the last two bind args.
+    rows_sql, rows_args = pool.fetch_calls[0]
+    assert rows_args[-2:] == (5, 5)
+    assert "LIMIT" in rows_sql and "OFFSET" in rows_sql
 
 
 @pytest.mark.asyncio

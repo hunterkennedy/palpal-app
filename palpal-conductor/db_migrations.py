@@ -16,12 +16,17 @@ Safety:
   migrations are verified on every startup: if a file changed after it was
   applied, startup is refused with a clear error. Legacy rows recorded before
   checksums existed are backfilled if their current file is unchanged.
+* When MIGRATION_DATABASE_URL is configured (recommended, owner role with DDL
+  privileges), migrations use a dedicated short-lived connection from that DSN
+  instead of the runtime pool so the app role can remain least-privilege.
 """
 
 import asyncio
 import hashlib
 import logging
 from pathlib import Path
+
+import asyncpg
 
 import db
 
@@ -42,28 +47,61 @@ def _checksum_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-async def run_migrations() -> None:
-    pool = db.get_pool()
+async def _connect_migration_connection(dsn: str):
+    """Open the dedicated migration connection (monkeypatchable in tests)."""
+    return await asyncpg.connect(dsn=dsn)
 
-    async with pool.acquire() as conn:
-        await conn.execute("SELECT pg_advisory_lock($1)", MIGRATION_LOCK_KEY)
+
+async def _close_migration_connection(conn) -> None:
+    close = getattr(conn, "close", None)
+    if not callable(close):
+        return
+    try:
+        await asyncio.shield(close())
+    except asyncio.CancelledError:
+        _terminate_connection(conn)
+        raise
+    except Exception:
+        logger.exception("Failed to close migration connection")
+        _terminate_connection(conn)
+
+
+async def run_migrations() -> None:
+    if db.has_explicit_migration_database_url():
+        dsn = db.get_migration_database_url()
+        logger.info("Migrations: using dedicated MIGRATION_DATABASE_URL connection")
+        conn = await _connect_migration_connection(dsn)
         try:
-            await _run_migrations_locked(conn)
+            await _run_migrations_on_connection(conn)
         finally:
-            try:
-                await asyncio.shield(
-                    conn.execute("SELECT pg_advisory_unlock($1)", MIGRATION_LOCK_KEY)
-                )
-            except asyncio.CancelledError:
-                # If we were cancelled while waiting to unlock, make sure the
-                # server-side session lock cannot outlive this connection.
-                _terminate_connection(conn)
-                raise
-            except Exception:
-                logger.exception(
-                    "Failed to release migration advisory lock; discarding connection"
-                )
-                _terminate_connection(conn)
+            await _close_migration_connection(conn)
+        return
+
+    logger.warning(
+        "MIGRATION_DATABASE_URL is not configured; falling back to DATABASE_URL "
+        "for migrations (use a separate owner-role DSN so the runtime role can "
+        "lack DDL privileges)"
+    )
+    pool = db.get_pool()
+    async with pool.acquire() as conn:
+        await _run_migrations_on_connection(conn)
+
+
+async def _run_migrations_on_connection(conn) -> None:
+    await conn.execute("SELECT pg_advisory_lock($1)", MIGRATION_LOCK_KEY)
+    try:
+        await _run_migrations_locked(conn)
+    finally:
+        try:
+            await asyncio.shield(conn.execute("SELECT pg_advisory_unlock($1)", MIGRATION_LOCK_KEY))
+        except asyncio.CancelledError:
+            # If we were cancelled while waiting to unlock, make sure the
+            # server-side session lock cannot outlive this connection.
+            _terminate_connection(conn)
+            raise
+        except Exception:
+            logger.exception("Failed to release migration advisory lock; discarding connection")
+            _terminate_connection(conn)
 
 
 def _terminate_connection(conn) -> None:

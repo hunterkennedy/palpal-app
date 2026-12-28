@@ -8,6 +8,10 @@ import { safeCompare } from './safeCompare';
 import { getClientIpFromHeaders, sanitizeInput, searchSchema } from './validation';
 import { validateRuntimeConfig } from './config';
 import { hashAdminPassword, isValidAdminPasswordHash, verifyAdminPassword } from './adminPassword';
+import { getSecret, resolveSecret } from './serverSecrets';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -86,6 +90,34 @@ describe('startup secret validation', () => {
     const plain: Record<string, string | undefined> = { ...valid, ADMIN_PASSWORD: 'a-strong-password' };
     delete plain.ADMIN_PASSWORD_HASH;
     expect(validateRuntimeConfig(plain)).toEqual([]);
+  });
+
+  it('supports Docker/Podman *_FILE secrets and fails closed on unreadable/empty files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'palpal-secret-test-'));
+    try {
+      const keyFile = join(dir, 'admin-key');
+      writeFileSync(keyFile, `${'k'.repeat(32)}\n`, { mode: 0o600 });
+      const values = {
+        CONDUCTOR_URL: 'http://conductor:8000',
+        CONDUCTOR_ADMIN_KEY_FILE: keyFile,
+        JWT_SECRET: 'j'.repeat(48),
+        ADMIN_PASSWORD_HASH: hashAdminPassword('a-strong-password'),
+      };
+      expect(validateRuntimeConfig(values)).toEqual([]);
+      expect(getSecret('CONDUCTOR_ADMIN_KEY', values)).toBe('k'.repeat(32));
+      expect(resolveSecret('CONDUCTOR_ADMIN_KEY', values)).toEqual({ value: 'k'.repeat(32) });
+
+      const missing = validateRuntimeConfig({ ...values, CONDUCTOR_ADMIN_KEY_FILE: join(dir, 'missing') });
+      expect(missing.some((e) => e.includes('CONDUCTOR_ADMIN_KEY_FILE'))).toBe(true);
+      // A configured-but-empty file must not fall back to the env var.
+      writeFileSync(keyFile, '\n', { mode: 0o600 });
+      expect(getSecret('CONDUCTOR_ADMIN_KEY', { ...values, CONDUCTOR_ADMIN_KEY: 'x'.repeat(32) })).toBeUndefined();
+      writeFileSync(keyFile, 'fallback-ignored', { mode: 0o600 });
+      expect(resolveSecret('CONDUCTOR_ADMIN_KEY', { ...values, CONDUCTOR_ADMIN_KEY: 'env-value' }))
+        .toEqual({ value: 'fallback-ignored' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('rejects placeholders, short secrets, bad hashes, and missing credentials', () => {

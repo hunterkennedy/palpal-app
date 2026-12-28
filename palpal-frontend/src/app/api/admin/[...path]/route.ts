@@ -5,6 +5,8 @@ import { checkAdminRateLimit, rateLimitHeaders } from '@/lib/adminRateLimit';
 import { getClientIp } from '@/lib/validation';
 import { buildAdminUpstreamPath } from '@/lib/proxyPath';
 import { readBodyWithLimit } from '@/lib/body';
+import { invalidateCacheTags, tagsForAdminMutation } from '@/lib/cacheTags';
+import { getSecret } from '@/lib/serverSecrets';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = 20_000;
@@ -36,7 +38,7 @@ function isSameOriginWrite(request: NextRequest): boolean {
 
 async function proxy(request: NextRequest, path: string[]) {
   const conductorUrl = process.env.CONDUCTOR_URL;
-  const adminKey = process.env.CONDUCTOR_ADMIN_KEY;
+  const adminKey = getSecret('CONDUCTOR_ADMIN_KEY');
   if (!conductorUrl || !adminKey) {
     return jsonError('Admin proxy is not configured', 503);
   }
@@ -116,6 +118,10 @@ async function proxy(request: NextRequest, path: string[]) {
       : isCsv
         ? 'attachment'
         : null;
+
+  if (res.ok && isWrite) {
+    invalidateCacheTags(tagsForAdminMutation(path, request.method));
+  }
 
   return new NextResponse(text, {
     status: res.status,

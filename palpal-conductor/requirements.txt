@@ -6,3 +6,4 @@ apscheduler==3.11.3
 asyncpg==0.32.0
 pydantic==2.14.4
 snowballstemmer==3.0.1
+cryptography==51.0.1

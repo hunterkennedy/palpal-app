@@ -59,9 +59,8 @@ def validate_source_url_syntax(site: str, url: str) -> str:
     if site == "youtube":
         if host not in _YOUTUBE_HOSTS:
             raise InvalidSourceUrl("YouTube sources must point at a youtube.com or youtu.be URL")
-    elif site == "patreon":
-        if host != "patreon.com" and not host.endswith(".patreon.com"):
-            raise InvalidSourceUrl("Patreon sources must point at a patreon.com URL")
+    elif site == "patreon" and host != "patreon.com" and not host.endswith(".patreon.com"):
+        raise InvalidSourceUrl("Patreon sources must point at a patreon.com URL")
     return url
 
 
@@ -94,7 +93,7 @@ async def validate_source_url(site: str, url: str) -> str:
         return url
     try:
         addresses = await asyncio.wait_for(asyncio.to_thread(_resolve_host, host), timeout=2.0)
-    except (asyncio.TimeoutError, OSError):
+    except TimeoutError, OSError:
         return url
     for address in addresses:
         if _is_blocked_address(address):

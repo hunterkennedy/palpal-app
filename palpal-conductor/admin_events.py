@@ -12,15 +12,26 @@ knows how to fetch exactly the page it is looking at, and row payloads would
 mean re-implementing every query/authorisation rule in this module. The win over
 the old 3-second polling loop is that work happens only when something actually
 changed, and it arrives immediately.
+
+The same notification stream also drives cross-process cache invalidation:
+every conductor process runs this listener (started from ``main.lifespan``), so
+a DB change made by another instance or a worker immediately clears this
+process's caches even when there are no SSE subscribers. If a deployment runs
+without the listener (e.g. a script that never starts the app lifespan), caches
+still fall back to their TTLs and local admin mutations still bust immediately.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
-import os
-from datetime import datetime, timezone
+import threading
+from datetime import UTC, datetime
 
 import asyncpg
+
+import caches
+import db
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +48,7 @@ _listener_task: asyncio.Task | None = None
 _pending_tables: set[str] = set()
 _flush_handle: asyncio.TimerHandle | None = None
 _flush_delay: float = 0.0
+_state_lock = threading.RLock()
 
 
 def subscriber_count() -> int:
@@ -59,17 +71,18 @@ def unsubscribe(queue: asyncio.Queue) -> None:
 def _flush() -> None:
     """Send one coalesced invalidation, then reset for the next burst."""
     global _flush_handle, _flush_delay
-    _flush_handle = None
-    _flush_delay = 0.0
-    if not _pending_tables or not _subscribers:
+    with _state_lock:
+        _flush_handle = None
+        _flush_delay = 0.0
+        tables = sorted(_pending_tables)
         _pending_tables.clear()
+    if not tables or not _subscribers:
         return
 
     payload = {
-        "tables": sorted(_pending_tables),
-        "at": datetime.now(timezone.utc).isoformat(),
+        "tables": tables,
+        "at": datetime.now(UTC).isoformat(),
     }
-    _pending_tables.clear()
     encoded = json.dumps(payload)
 
     for queue in list(_subscribers):
@@ -78,38 +91,59 @@ def _flush() -> None:
         except asyncio.QueueFull:
             # A client that has stopped reading must not block everyone else.
             # Drop its oldest pending event and keep the newest invalidation.
-            try:
+            with contextlib.suppress(asyncio.QueueEmpty):
                 queue.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-            try:
+            with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(encoded)
-            except asyncio.QueueFull:
-                pass
+
+
+def _invalidate_caches(table: str) -> None:
+    """Bust process-local caches for a remote DB change; never raises."""
+    try:
+        caches.invalidate_for_table(table)
+    except Exception:
+        logger.exception("Admin events: cache invalidation failed for table %s", table)
 
 
 def _on_notify(conn, pid, channel, payload) -> None:
-    """asyncpg LISTEN callback (runs on the event loop thread)."""
+    """asyncpg LISTEN callback (runs on the event loop thread).
+
+    Cache invalidation happens immediately for every process and does not
+    depend on SSE subscribers or the debounce timer. The SSE flush is an
+    additional, best-effort fan-out; a caller without a running event loop
+    (e.g. a worker thread or synchronous test) still gets cache invalidation.
+    """
     global _flush_handle, _flush_delay
     table = None
     try:
-        table = json.loads(payload).get("table")
+        data = json.loads(payload)
+        if isinstance(data, dict):
+            table = data.get("table")
     except Exception:
         pass
-    table = table or "*"
-    _pending_tables.add(table)
+    if not isinstance(table, str) or not table:
+        table = "*"
+
+    _invalidate_caches(table)
 
     delay = _SLOW_DEBOUNCE_SECONDS if table in _SLOW_TABLES else _DEBOUNCE_SECONDS
-    loop = asyncio.get_running_loop()
-    if _flush_handle is None:
-        _flush_delay = delay
-        _flush_handle = loop.call_later(delay, _flush)
-    elif delay < _flush_delay:
-        # A fast-changing table arrived while a slow flush was pending — bring
-        # the flush forward rather than delaying the more important change.
-        _flush_handle.cancel()
-        _flush_delay = delay
-        _flush_handle = loop.call_later(delay, _flush)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.debug("Admin events: no running event loop; skipped SSE flush for %s", table)
+        return
+
+    with _state_lock:
+        _pending_tables.add(table)
+        if _flush_handle is None:
+            _flush_delay = delay
+            _flush_handle = loop.call_later(delay, _flush)
+        elif delay < _flush_delay:
+            # A fast-changing table arrived while a slow flush was pending — bring
+            # the flush forward rather than delaying the more important change.
+            _flush_handle.cancel()
+            _flush_delay = delay
+            _flush_handle = loop.call_later(delay, _flush)
 
 
 async def _listen_loop() -> None:
@@ -121,7 +155,7 @@ async def _listen_loop() -> None:
     while True:
         conn = None
         try:
-            conn = await asyncpg.connect(dsn=os.environ["DATABASE_URL"])
+            conn = await asyncpg.connect(dsn=db.get_database_url())
             await conn.add_listener(CHANNEL, _on_notify)
             logger.info("Admin events: listening on %s", CHANNEL)
 
@@ -138,14 +172,10 @@ async def _listen_loop() -> None:
             logger.warning("Admin events: listener error (%s), retrying in 3s", exc)
         finally:
             if conn is not None:
-                try:
+                with contextlib.suppress(Exception):
                     await conn.remove_listener(CHANNEL, _on_notify)
-                except Exception:
-                    pass
-                try:
+                with contextlib.suppress(Exception):
                     await conn.close()
-                except Exception:
-                    pass
         await asyncio.sleep(3)
 
 
@@ -158,17 +188,16 @@ def start_listener() -> None:
 
 async def stop_listener() -> None:
     global _listener_task, _flush_handle, _flush_delay
-    if _flush_handle is not None:
-        _flush_handle.cancel()
-        _flush_handle = None
-    _flush_delay = 0.0
+    with _state_lock:
+        if _flush_handle is not None:
+            _flush_handle.cancel()
+            _flush_handle = None
+        _flush_delay = 0.0
+        _pending_tables.clear()
     if _listener_task is not None:
         _listener_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await _listener_task
-        except asyncio.CancelledError:
-            pass
         _listener_task = None
     _subscribers.clear()
-    _pending_tables.clear()
     logger.info("Admin events: listener stopped")

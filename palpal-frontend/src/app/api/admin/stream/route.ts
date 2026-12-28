@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { verifyAdminToken } from '@/lib/auth';
 import { checkAdminRateLimit, rateLimitHeaders } from '@/lib/adminRateLimit';
 import { getClientIp } from '@/lib/validation';
+import { getSecret } from '@/lib/serverSecrets';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -13,7 +14,7 @@ let activeStreams = 0;
 
 export async function GET(request: NextRequest) {
   const conductorUrl = process.env.CONDUCTOR_URL;
-  const adminKey = process.env.CONDUCTOR_ADMIN_KEY;
+  const adminKey = getSecret('CONDUCTOR_ADMIN_KEY');
   if (!conductorUrl || !adminKey) {
     return NextResponse.json(
       { error: 'Admin stream is not configured' },

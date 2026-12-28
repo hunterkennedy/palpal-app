@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { checkRateLimit, getClientIp } from '@/lib/validation';
+import { CACHE_TAGS } from '@/lib/cacheTags';
 
 function getConductorUrl(): string {
   const url = process.env.CONDUCTOR_URL;
@@ -17,7 +18,9 @@ export async function GET(request: NextRequest) {
   }
   try {
     const res = await fetch(`${getConductorUrl()}/search-placeholders`, {
-      ...(fresh ? { cache: 'no-store' as const } : { next: { revalidate: 86400 } }), // 24h upstream cache
+      ...(fresh
+        ? { cache: 'no-store' as const }
+        : { next: { revalidate: 86400, tags: [CACHE_TAGS.placeholders] } }), // 24h upstream cache
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) throw new Error();

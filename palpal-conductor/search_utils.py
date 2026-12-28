@@ -130,17 +130,19 @@ for _a, _b in _SYNONYM_PAIRS:
     _SYNONYMS.setdefault(_a, []).append((_b,))
     _SYNONYMS.setdefault(_b, []).append((_a,))
 
-_SYNONYMS.update({
-    "gonna": [("going", "to")],
-    "wanna": [("want", "to")],
-    "gotta": [("got", "to")],
-    "kinda": [("kind", "of")],
-    "sorta": [("sort", "of")],
-    "outta": [("out", "of")],
-    "lemme": [("let", "me")],
-    "gimme": [("give", "me")],
-    "dunno": [("dont", "know")],
-})
+_SYNONYMS.update(
+    {
+        "gonna": [("going", "to")],
+        "wanna": [("want", "to")],
+        "gotta": [("got", "to")],
+        "kinda": [("kind", "of")],
+        "sorta": [("sort", "of")],
+        "outta": [("out", "of")],
+        "lemme": [("let", "me")],
+        "gimme": [("give", "me")],
+        "dunno": [("dont", "know")],
+    }
+)
 
 _MAX_PHRASE_VARIANTS = 32
 
@@ -231,10 +233,10 @@ class QueryOperand:
 @dataclass
 class QueryPlan:
     tsquery: str | None
-    highlight: "HighlightSpec"
+    highlight: HighlightSpec
     has_positive_phrase: bool = False
     relaxed_tsquery: str | None = None
-    relaxed_highlight: "HighlightSpec | None" = None
+    relaxed_highlight: HighlightSpec | None = None
 
 
 @dataclass
@@ -266,10 +268,10 @@ def _parse_tokens(query: str):
         if i < n and query[i] == '"':
             end = query.find('"', i + 1)
             if end == -1:
-                content = query[i + 1:]
+                content = query[i + 1 :]
                 i = n
             else:
-                content = query[i + 1:end]
+                content = query[i + 1 : end]
                 i = end + 1
             words = _extract_raw_words(content)
             if words:
@@ -371,9 +373,7 @@ def parse_query(query: str) -> QueryPlan:
         combined = (
             exprs[0]
             if len(exprs) == 1
-            else "(" + " | ".join(
-                f"({expr})" if " <-> " in expr else expr for expr in exprs
-            ) + ")"
+            else "(" + " | ".join(f"({expr})" if " <-> " in expr else expr for expr in exprs) + ")"
         )
         if operand.negated:
             return f"!({combined})"

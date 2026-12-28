@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -114,6 +114,7 @@ async def test_shutdown_background_tasks_times_out_without_deadlock(caplog):
             raise
 
     task = main.spawn_background_task(stubborn(), name="stubborn-bg-task")
+    assert task is not None
     await started.wait()
     with caplog.at_level(logging.WARNING):
         await main.shutdown_background_tasks(timeout=0.01)
@@ -142,7 +143,11 @@ async def test_discovery_trigger_uses_tracked_task(monkeypatch, auth_headers, se
     assert res.status_code == 200
     await started.wait()
 
-    tracked = [t for t in main._background_tasks if t.get_name().startswith("discovery-trigger:")]
+    tracked = [
+        t
+        for t in main._background_tasks
+        if isinstance(t, asyncio.Task) and t.get_name().startswith("discovery-trigger:")
+    ]
     assert len(tracked) == 1
     assert tracked[0].get_name() == "discovery-trigger:pal"
     release.set()
@@ -260,8 +265,7 @@ async def test_failure_streak_persists_and_auto_pauses_at_threshold(monkeypatch,
     assert pipeline._consecutive_failures == 4
     assert pipeline._processing_paused is False
     streak_values = [
-        args[1] for sql, args in pool.execute_calls
-        if args and args[0] == "consecutive_failures"
+        args[1] for sql, args in pool.execute_calls if args and args[0] == "consecutive_failures"
     ]
     assert streak_values == ["1", "2", "3", "4"]
 
@@ -270,12 +274,11 @@ async def test_failure_streak_persists_and_auto_pauses_at_threshold(monkeypatch,
 
     assert pipeline._processing_paused is True
     assert pipeline._consecutive_failures == 0
-    assert any("Auto-pausing processing after 5 consecutive failures" in r.getMessage()
-               for r in caplog.records)
     assert any(
-        "processing_paused" in sql and "true" in args
-        for sql, args in pool.execute_calls
+        "Auto-pausing processing after 5 consecutive failures" in r.getMessage()
+        for r in caplog.records
     )
+    assert any("processing_paused" in sql and "true" in args for sql, args in pool.execute_calls)
     assert any(
         args and args[0] == "consecutive_failures" and args[1] == "0"
         for sql, args in pool.execute_calls
@@ -311,10 +314,7 @@ async def test_failure_streak_resets_on_success_and_resume_persists_zero(monkeyp
     await pipeline.resume_processing()
     assert pipeline._consecutive_failures == 0
     assert pipeline._processing_paused is False
-    assert any(
-        "processing_paused" in sql and "false" in args
-        for sql, args in pool.execute_calls
-    )
+    assert any("processing_paused" in sql and "false" in args for sql, args in pool.execute_calls)
     assert any(
         args and args[0] == "consecutive_failures" and args[1] == "0"
         for sql, args in pool.execute_calls
@@ -343,11 +343,15 @@ async def test_start_scheduler_reloads_persisted_pause_and_failure_streak(monkey
         def get_jobs(self):
             return []
 
-    pool = FakePool(fetch_results=[[
-        {"key": "processing_paused", "value": "true"},
-        {"key": "consecutive_failures", "value": "4"},
-        {"key": "discovery_schedule", "value": "0 */3 * * *"},
-    ]])
+    pool = FakePool(
+        fetch_results=[
+            [
+                {"key": "processing_paused", "value": "true"},
+                {"key": "consecutive_failures", "value": "4"},
+                {"key": "discovery_schedule", "value": "0 */3 * * *"},
+            ]
+        ]
+    )
     monkeypatch.setattr(pipeline.db, "get_pool", lambda: pool)
     monkeypatch.setattr(pipeline, "_scheduler", FakeScheduler())
     monkeypatch.setattr(pipeline, "_processing_paused", False)
@@ -367,7 +371,9 @@ async def test_start_scheduler_reloads_persisted_pause_and_failure_streak(monkey
 
 @pytest.mark.asyncio
 async def test_rechunk_records_run_progress_for_success_failure_and_skip(
-    monkeypatch, auth_headers, set_pool,
+    monkeypatch,
+    auth_headers,
+    set_pool,
 ):
     episodes = [{"id": "ep-1"}, {"id": "ep-2"}, {"id": "ep-3"}]
     pool = FakePool(
@@ -404,13 +410,15 @@ async def test_rechunk_records_run_progress_for_success_failure_and_skip(
     assert "INSERT INTO rechunk_runs" in insert_sql
     assert insert_args[:5] == ("running", 3, 3, 25, "pal")
 
-    tasks = [t for t in main._background_tasks if t.get_name().startswith("rechunk:")]
+    tasks = [
+        t
+        for t in main._background_tasks
+        if isinstance(t, asyncio.Task) and t.get_name().startswith("rechunk:")
+    ]
     assert len(tasks) == 3
     await asyncio.gather(*tasks)
 
-    progress_args = [
-        args for sql, args in pool.execute_calls if "UPDATE rechunk_runs" in sql
-    ]
+    progress_args = [args for sql, args in pool.execute_calls if "UPDATE rechunk_runs" in sql]
     assert sorted(progress_args) == [(42, 0, 0, 1), (42, 0, 1, 0), (42, 1, 0, 0)]
     update_sql = next(sql for sql, _ in pool.execute_calls if "UPDATE rechunk_runs" in sql)
     assert "finished_at" in update_sql and "status" in update_sql
@@ -418,7 +426,9 @@ async def test_rechunk_records_run_progress_for_success_failure_and_skip(
 
 @pytest.mark.asyncio
 async def test_rechunk_dry_run_skips_run_record_and_tasks(
-    monkeypatch, auth_headers, set_pool,
+    monkeypatch,
+    auth_headers,
+    set_pool,
 ):
     pool = FakePool(fetch_results=[[{"id": "ep-1"}, {"id": "ep-2"}]])
 
@@ -430,27 +440,45 @@ async def test_rechunk_dry_run_skips_run_record_and_tasks(
 
     async with client() as c:
         res = await c.post(
-            "/admin/episodes/rechunk?dry_run=true", headers=auth_headers,
+            "/admin/episodes/rechunk?dry_run=true",
+            headers=auth_headers,
         )
     assert res.status_code == 200
     assert res.json() == {"queued": 2, "target_words": 30, "dry_run": True}
     assert pool.fetchval_calls == []
     assert pool.execute_calls == []
-    assert not [t for t in main._background_tasks if t.get_name().startswith("rechunk:")]
+    assert not [
+        t
+        for t in main._background_tasks
+        if isinstance(t, asyncio.Task) and t.get_name().startswith("rechunk:")
+    ]
 
 
 @pytest.mark.asyncio
 async def test_rechunk_status_endpoint_returns_latest_run(
-    auth_headers, set_pool,
+    auth_headers,
+    set_pool,
 ):
-    started = datetime(2026, 1, 2, tzinfo=timezone.utc)
-    finished = datetime(2026, 1, 2, 0, 5, tzinfo=timezone.utc)
-    pool = FakePool(fetchrow_results=[{
-        "id": 7, "status": "completed", "total": 2, "queued": 2,
-        "completed": 2, "failed": 0, "skipped": 2, "target_words": 50,
-        "podcast_id": "pal", "started_at": started, "finished_at": finished,
-        "error": None,
-    }])
+    started = datetime(2026, 1, 2, tzinfo=UTC)
+    finished = datetime(2026, 1, 2, 0, 5, tzinfo=UTC)
+    pool = FakePool(
+        fetchrow_results=[
+            {
+                "id": 7,
+                "status": "completed",
+                "total": 2,
+                "queued": 2,
+                "completed": 2,
+                "failed": 0,
+                "skipped": 2,
+                "target_words": 50,
+                "podcast_id": "pal",
+                "started_at": started,
+                "finished_at": finished,
+                "error": None,
+            }
+        ]
+    )
     set_pool(pool)
 
     async with client() as c:
@@ -498,7 +526,12 @@ def test_migration_054_defines_rechunk_runs_table():
     ).read_text()
     assert "CREATE TABLE IF NOT EXISTS rechunk_runs" in migration
     for column in (
-        "status", "total", "queued", "completed", "failed",
-        "started_at", "finished_at",
+        "status",
+        "total",
+        "queued",
+        "completed",
+        "failed",
+        "started_at",
+        "finished_at",
     ):
         assert column in migration
