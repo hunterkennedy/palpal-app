@@ -8,7 +8,7 @@ import {
 } from '@/lib/analytics';
 
 const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? 'contact@palpal.app';
-const LAST_UPDATED = 'December 16, 2026';
+const LAST_UPDATED = 'December 28, 2026';
 
 export default function PrivacyPage() {
   const [analyticsOptOut, setAnalyticsOptOutState] = useState<boolean | null>(null);
@@ -79,12 +79,11 @@ export default function PrivacyPage() {
           </p>
           <p className="section-text mb-4">
             palpal also records aggregate counts of which features are used &mdash; for example whether a search used a
-            date range, grouping, or multiple-podcast scope; expanding episode context; saving or removing a clip; saving a
-            note; visiting the Saved or Watchlist pages and taking actions such as marking an episode watched, filtering,
-            sorting, exporting, or importing; opening the filter controls; and visiting the About or What&apos;s New pages.
-            These are fixed event names chosen by palpal, stored only as daily counters keyed to the date, feature, and
-            action. They contain no search text, clip text, or other free-form content, and they are not linked to your
-            searches or to each other.
+            date range, grouping, or multiple-podcast scope; expanding episode context; saving or removing a clip; visiting
+            the Saved page and taking actions such as opening chunk context or clearing saved clips; opening the filter
+            controls; and visiting the About page. These are fixed event names chosen by palpal, stored only as daily
+            counters keyed to the date, feature, and action. They contain no search text, clip text, or other free-form
+            content, and they are not linked to your searches or to each other.
           </p>
           <p className="section-text mb-4">
             I do not store your IP address, a user ID, a session ID, a cookie ID, a browser fingerprint, your user agent,
@@ -154,7 +153,7 @@ export default function PrivacyPage() {
         <section>
           <h2 className="section-title">Your Saved Content and Preferences</h2>
           <p className="section-text">
-            Your selected podcasts, saved clips, watchlist, notes, and analytics opt-out choice are
+            Your selected podcasts, saved clips, and analytics opt-out choice are
             stored in your browser&apos;s local storage. This data never leaves your device and I have no access to it.
             You can clear it at any time through your browser settings.
           </p>

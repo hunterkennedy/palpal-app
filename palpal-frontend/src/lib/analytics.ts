@@ -11,9 +11,7 @@ const OPTOUT_KEY = 'palpal_analytics_optout';
 export type AnalyticsFeature =
   | 'search'
   | 'save'
-  | 'notes'
   | 'saved_page'
-  | 'watchlist'
   | 'filters'
   | 'page';
 

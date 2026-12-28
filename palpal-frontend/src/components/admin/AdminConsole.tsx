@@ -39,7 +39,6 @@ import type {
   Overview,
   Podcast,
   ViewKey,
-  WhatsNewEntry,
 } from './types';
 import { useAdminLive } from './useAdminLive';
 import {
@@ -73,7 +72,7 @@ const VIEW_META: Record<ViewKey, { title: string; subtitle: string }> = {
   episodes: { title: 'Episodes', subtitle: 'Search, inspect, and act on every episode' },
   jobs: { title: 'Jobs', subtitle: 'The worker queue and complete job history' },
   podcasts: { title: 'Podcasts', subtitle: 'Sources, ordering, and per-podcast controls' },
-  content: { title: 'Content', subtitle: "What's New entries and search placeholders" },
+  content: { title: 'Content', subtitle: 'Search bar placeholders' },
   audit: { title: 'Audit log', subtitle: 'Admin actions, targets, and safe undo' },
   settings: { title: 'Settings', subtitle: 'Pipeline behaviour, scheduler, and danger zone' },
 };
@@ -107,7 +106,6 @@ export default function AdminConsole() {
   const [episodePage, setEpisodePage] = useState<EpisodePage | null>(null);
   const [jobsPage, setJobsPage] = useState<JobsPage | null>(null);
   const [jobHistory, setJobHistory] = useState<JobHistoryPage | null>(null);
-  const [updates, setUpdates] = useState<WhatsNewEntry[] | null>(null);
   const [placeholders, setPlaceholders] = useState<string[] | null>(null);
   const [attentionData, setAttentionData] = useState<AttentionData | null>(null);
   const [attentionLoading, setAttentionLoading] = useState(false);
@@ -438,13 +436,9 @@ export default function AdminConsole() {
     if (view !== 'content') return;
     let cancelled = false;
     setContentLoading(true);
-    Promise.all([
-      api<WhatsNewEntry[]>('/whats-new?fresh=1'),
-      api<string[]>('/search-placeholders?fresh=1'),
-    ])
-      .then(([entries, placeholderItems]) => {
+    api<string[]>('/search-placeholders?fresh=1')
+      .then((placeholderItems) => {
         if (!cancelled) {
-          setUpdates(entries);
           setPlaceholders(placeholderItems);
         }
       })
@@ -982,7 +976,7 @@ export default function AdminConsole() {
             ) : null}
 
             {view === 'content' ? (
-              <ContentView entries={updates} placeholders={placeholders} loading={contentLoading} />
+              <ContentView placeholders={placeholders} loading={contentLoading} />
             ) : null}
 
             {view === 'audit' ? <AuditView entries={auditEntries} loading={auditLoading} /> : null}

@@ -19,7 +19,6 @@ interface SavedChunk {
   episode_id?: string;
   site?: string;
   savedAt: number; // timestamp
-  notes?: string; // User notes
 }
 
 const PREFERENCES_KEY = 'palpal_preferences'; // localStorage key
@@ -173,7 +172,6 @@ export function saveChunk(chunk: {
   podcast_id?: string;
   episode_id?: string;
   site?: string;
-  notes?: string;
 }): SaveChunkResult {
   try {
     const savedChunks = getSavedChunks();
@@ -262,33 +260,6 @@ export function getSavedChunks(): SavedChunk[] {
  */
 export function isChunkSaved(chunkId: string): boolean {
   return getSavedChunks().some(chunk => chunk.id === chunkId);
-}
-
-/**
- * Update notes for a saved chunk
- */
-export function updateChunkNotes(chunkId: string, notes: string): void {
-  try {
-    const savedChunks = getSavedChunks();
-    const updatedChunks = savedChunks.map(chunk =>
-      chunk.id === chunkId ? { ...chunk, notes } : chunk
-    );
-    lsSet(SAVED_CHUNKS_KEY, JSON.stringify(updatedChunks));
-  } catch (error) {
-    console.warn('Failed to update chunk notes:', error);
-  }
-}
-
-export function deleteChunkNotes(chunkId: string): void {
-  updateChunkNotes(chunkId, '');
-}
-
-/**
- * Get notes for a specific chunk
- */
-export function getChunkNotes(chunkId: string): string {
-  const chunk = getSavedChunks().find(c => c.id === chunkId);
-  return chunk?.notes || '';
 }
 
 /**

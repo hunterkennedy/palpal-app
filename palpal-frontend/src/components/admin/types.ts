@@ -403,12 +403,6 @@ export interface JobHistoryPage {
   counts: Record<string, number>;
 }
 
-export interface WhatsNewEntry {
-  id: number;
-  content: string;
-  posted_at: string;
-}
-
 export interface AttentionEpisode {
   id: string;
   title: string;

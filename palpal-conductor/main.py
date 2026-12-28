@@ -30,7 +30,6 @@ from models import (
     ChunkResult,
     ChunksResponse,
     EpisodeExistsResponse,
-    EpisodeInfo,
     PodcastResult,
     SearchResponse,
 )
@@ -914,7 +913,6 @@ async def admin_undo_audit(audit_id: int):
             bool(undo.get("blacklisted")), undo.get("status"),
             undo.get("error_message"), episode_id,
         )
-        caches.bust_episodes_cache()
     elif action == "job.cancel":
         job_id = undo.get("job_id")
         try:
@@ -937,7 +935,6 @@ async def admin_undo_audit(audit_id: int):
                 "UPDATE episodes SET status = $1, error_message = $2 WHERE id = $3::uuid",
                 undo.get("episode_status"), undo.get("episode_error"), undo["episode_id"],
             )
-        caches.bust_episodes_cache()
         wakeup_worker()
     elif action == "job.prioritize":
         await pool.execute(
@@ -1640,7 +1637,6 @@ async def admin_cancel_job(job_id: str):
             """,
             row["episode_id"],
         )
-    caches.bust_episodes_cache()
     audit_id = await _audit(
         "job.cancel", target_type="job", target_id=job_id,
         detail={"kind": row["kind"], "previous_status": row["status"]},
@@ -1726,7 +1722,6 @@ async def admin_retry_job(job_id: str):
             """,
             row["episode_id"],
         )
-    caches.bust_episodes_cache()
     wakeup_worker()
     await _add_job_event(pool, job_id, "Re-queued by admin", stage="retried")
     audit_id = await _audit(
@@ -1794,7 +1789,6 @@ async def update_episode_metadata(episode_id: str, body: dict):
         """,
         title, publication_date or None, episode_id,
     )
-    caches.bust_episodes_cache()
     audit_id = await _audit(
         "episode.update", target_type="episode", target_id=episode_id,
         detail={
@@ -1875,7 +1869,6 @@ async def merge_duplicate_episode(episode_id: str, body: dict):
         except Exception as exc:
             logger.warning("Merge: transcript copy from %s to %s failed: %s", duplicate_id, episode_id, exc)
     await pool.execute("DELETE FROM episodes WHERE id = $1::uuid", duplicate_id)
-    caches.bust_episodes_cache()
     audit_id = await _audit(
         "episode.merge", target_type="episode", target_id=episode_id,
         detail={"duplicate_id": duplicate_id, "moved_chunks": bool(duplicate_chunks)},
@@ -1933,7 +1926,6 @@ async def delete_episode(episode_id: str):
     await cancel_process_job(episode_id, "Cancelled by admin delete")
     await b2_delete_transcript(episode_id)
     await pool.execute("DELETE FROM episodes WHERE id = $1::uuid", episode_id)
-    caches.bust_episodes_cache()
     return {"status": "deleted", "episode_id": episode_id}
 
 
@@ -1975,7 +1967,6 @@ async def blacklist_episode(episode_id: str):
             "error_message": episode["error_message"],
         },
     )
-    caches.bust_episodes_cache()
     return {"status": "blacklisted", "episode_id": episode_id, "audit_id": audit_id}
 
 
@@ -2016,7 +2007,6 @@ async def unblacklist_episode(episode_id: str):
             "error_message": episode["error_message"],
         },
     )
-    caches.bust_episodes_cache()
     wakeup_worker()
     return {"status": "unblacklisted", "episode_id": episode_id, "audit_id": audit_id}
 
@@ -2046,7 +2036,6 @@ async def retranscribe_episode(episode_id: str):
         "UPDATE episodes SET status='discovered', error_message=NULL WHERE id=$1::uuid", episode_id
     )
     await pool.execute("DELETE FROM transcript_chunks WHERE episode_id = $1::uuid", episode_id)
-    caches.bust_episodes_cache()
     await queue_episodes_for_processing([episode_id])
     audit_id = await _audit(
         "episode.retranscribe", target_type="episode", target_id=episode_id,
@@ -2253,7 +2242,6 @@ async def bulk_episode_action(body: BulkActionRequest):
                 )
             results.extend({"id": i, "ok": True} for i in ok_to_delete)
 
-        caches.bust_episodes_cache()
         audit_id = await _audit(
             f"episodes.bulk.{action}", target_type="episode-set",
             detail={"action": action, "total": len(ids), "ok": sum(1 for r in results if r["ok"])},
@@ -2279,7 +2267,6 @@ async def bulk_episode_action(body: BulkActionRequest):
             )
             wakeup_worker()
         results.extend({"id": i, "ok": True} for i in found_ids)
-        caches.bust_episodes_cache()
         audit_id = await _audit(
             "episodes.bulk.unblacklist", target_type="episode-set",
             detail={"total": len(ids), "ok": sum(1 for r in results if r["ok"])},
@@ -2335,7 +2322,6 @@ async def bulk_episode_action(body: BulkActionRequest):
         await queue_episodes_for_processing(eligible)
         results.extend({"id": i, "ok": True} for i in eligible)
 
-    caches.bust_episodes_cache()
     audit_id = await _audit(
         f"episodes.bulk.{action}", target_type="episode-set",
         detail={"action": action, "total": len(ids), "ok": len(eligible)},
@@ -2346,48 +2332,6 @@ async def bulk_episode_action(body: BulkActionRequest):
         "results": results,
         "audit_id": audit_id,
     }
-
-
-async def _fetch_episodes() -> list[EpisodeInfo]:
-    pool = db.get_pool()
-    rows = await pool.fetch(
-        """
-        SELECT
-            e.id::text,
-            e.video_id,
-            e.title,
-            e.publication_date,
-            s.podcast_id,
-            p.display_name  AS podcast_name,
-            s.site,
-            e.duration_seconds
-        FROM episodes e
-        JOIN sources  s  ON s.id  = e.source_id
-        JOIN podcasts p  ON p.id  = s.podcast_id
-        WHERE e.blacklisted = FALSE
-          AND p.enabled = TRUE
-        ORDER BY e.publication_date DESC NULLS LAST, e.created_at DESC
-        """
-    )
-    return [
-        EpisodeInfo(
-            **{k: row[k] for k in row.keys()},
-            youtube_url=f"https://youtube.com/watch?v={row['video_id']}",
-        )
-        for row in rows
-    ]
-
-
-@app.get("/episodes", tags=["episodes"], response_model=list[EpisodeInfo])
-async def list_episodes() -> list[EpisodeInfo]:
-    """All public episode metadata. Cached for 5 minutes."""
-    cached = caches.get_episodes()
-    if cached is not None:
-        return cached
-
-    data = await _fetch_episodes()
-    caches.set_episodes(data)
-    return data
 
 
 def _episode_filter_args(status, podcast_id, site, q):
@@ -2691,15 +2635,6 @@ async def admin_episode_detail(episode_id: str):
     episode = dict(row)
     episode["youtube_url"] = f"https://youtube.com/watch?v={row['video_id']}"
     return {"episode": episode, "jobs": [_job_payload(j) for j in jobs], "index": index}
-
-
-@app.post("/admin/episodes/cache/bust", tags=["admin"], dependencies=[Depends(verify_admin_token)])
-async def bust_episodes_cache_endpoint() -> dict:
-    """Force the next /episodes request to re-query the DB. Every admin action that
-    changes an episode's status already does this automatically — this endpoint is
-    a manual escape hatch, not something the admin panel needs to call itself."""
-    caches.bust_episodes_cache()
-    return {"status": "busted"}
 
 
 @app.post("/admin/podcasts/cache/bust", tags=["admin"], dependencies=[Depends(verify_admin_token)])
@@ -3532,43 +3467,6 @@ async def set_search_placeholders(body: list[str] = Body(...)):
 
 # Health                                                                       #
 # --------------------------------------------------------------------------- #
-
-@app.get("/whats-new", tags=["meta"])
-async def whats_new():
-    """All what's new entries, newest first."""
-    pool = db.get_pool()
-    rows = await pool.fetch(
-        "SELECT id, content, posted_at FROM whats_new ORDER BY posted_at DESC"
-    )
-    return [{"id": r["id"], "content": r["content"], "posted_at": r["posted_at"].isoformat()} for r in rows]
-
-
-@app.post("/admin/whats-new", tags=["admin"], dependencies=[Depends(verify_admin_token)])
-async def create_whats_new(body: dict):
-    """Create a new what's new entry. Body: {content: str}"""
-    content = (body.get("content") or "").strip()
-    if not content:
-        raise HTTPException(status_code=400, detail="content is required")
-    pool = db.get_pool()
-    await pool.execute("INSERT INTO whats_new (content) VALUES ($1)", content)
-    rows = await pool.fetch(
-        "SELECT id, content, posted_at FROM whats_new ORDER BY posted_at DESC"
-    )
-    return [{"id": r["id"], "content": r["content"], "posted_at": r["posted_at"].isoformat()} for r in rows]
-
-
-@app.delete("/admin/whats-new/{entry_id}", tags=["admin"], dependencies=[Depends(verify_admin_token)])
-async def delete_whats_new(entry_id: int):
-    """Delete a what's new entry by ID."""
-    pool = db.get_pool()
-    result = await pool.execute("DELETE FROM whats_new WHERE id = $1", entry_id)
-    if result == "DELETE 0":
-        raise HTTPException(status_code=404, detail="Entry not found")
-    rows = await pool.fetch(
-        "SELECT id, content, posted_at FROM whats_new ORDER BY posted_at DESC"
-    )
-    return [{"id": r["id"], "content": r["content"], "posted_at": r["posted_at"].isoformat()} for r in rows]
-
 
 @app.get("/health", tags=["meta"])
 async def health():

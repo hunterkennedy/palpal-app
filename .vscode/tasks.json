@@ -15,7 +15,7 @@
       "problemMatcher": []
     },
     {
-      "label": "Start DB (docker)",
+      "label": "Start DB (podman)",
       "type": "shell",
       "command": "podman compose -f docker-compose.yml up -d postgres",
       "options": {
@@ -50,10 +50,10 @@
           "endsPattern": "INFO:.*Application startup complete"
         }
       },
-      "dependsOn": "Start DB (docker)"
+      "dependsOn": "Start DB (podman)"
     },
     {
-      "label": "Start backend (docker compose)",
+      "label": "Start backend (podman compose)",
       "type": "shell",
       "command": "podman compose -f docker-compose.yml up -d --build postgres palpal-conductor",
       "options": {

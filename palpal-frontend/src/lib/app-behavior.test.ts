@@ -96,7 +96,7 @@ describe('preferences and saved chips (localStorage + legacy cookie migration)',
     expect(jar.has('palpal_preferences')).toBe(false);
   });
 
-  it('saves, deduplicates, notes, unsaves, and clears saved chunks', async () => {
+  it('saves, deduplicates, unsaves, and clears saved chunks', async () => {
     const { storage } = installBrowserMocks();
     const cookies = await import('./cookies');
     const base = {
@@ -110,13 +110,6 @@ describe('preferences and saved chips (localStorage + legacy cookie migration)',
     expect(saved.map(c => c.id)).toEqual(['c1', 'c2']);
     expect(saved[0].text).toBe('updated first');
     expect(cookies.isChunkSaved('c1')).toBe(true);
-
-    cookies.updateChunkNotes('c1', 'my note');
-    expect(cookies.getChunkNotes('c1')).toBe('my note');
-    cookies.deleteChunkNotes('c1');
-    expect(cookies.getChunkNotes('c1')).toBe('');
-    cookies.updateChunkNotes('c1', 'another note');
-    expect(cookies.getChunkNotes('missing')).toBe('');
 
     cookies.unsaveChunk('c1');
     expect(cookies.getSavedChunks().map(c => c.id)).toEqual(['c2']);
@@ -153,82 +146,6 @@ describe('preferences and saved chips (localStorage + legacy cookie migration)',
     expect(resave).toMatchObject({ stored: true, evicted: null });
     expect(cookies.getSavedChunks()).toHaveLength(100);
     expect(cookies.getSavedChunks().some(c => c.id === 'c-50')).toBe(true);
-  });
-});
-
-describe('watchlist storage and import/export', () => {
-  it('toggles, persists, and clears watched video ids', async () => {
-    const { storage } = installBrowserMocks();
-    const watchlist = await import('./watchlist');
-    expect(watchlist.getWatchedVideoIds().size).toBe(0);
-    expect(watchlist.toggleWatched('v1')).toBe(true);
-    expect(watchlist.toggleWatched('v2')).toBe(true);
-    expect(watchlist.getWatchedVideoIds().has('v1')).toBe(true);
-    expect(JSON.parse(storage.getItem('palpal_watched_episodes')!)).toEqual(['v1', 'v2']);
-    expect(watchlist.toggleWatched('v1')).toBe(false);
-    watchlist.clearWatched();
-    expect(watchlist.getWatchedVideoIds().size).toBe(0);
-  });
-
-  it('exports watched entries and imports rich/plain JSON', async () => {
-    installBrowserMocks();
-    const anchor = { href: '', download: '', click: vi.fn() };
-    vi.stubGlobal('document', {
-      cookie: '',
-      createElement: vi.fn(() => anchor),
-    });
-    let exportedBlob: Blob | null = null;
-    const createObjectURL = vi.fn((blob: Blob) => {
-      exportedBlob = blob;
-      return 'blob:test';
-    });
-    const revokeObjectURL = vi.fn();
-    class MockURL extends URL {}
-    MockURL.createObjectURL = createObjectURL;
-    MockURL.revokeObjectURL = revokeObjectURL;
-    vi.stubGlobal('URL', MockURL);
-
-    const watchlist = await import('./watchlist');
-    watchlist.toggleWatched('v1');
-    watchlist.exportWatched([{ video_id: 'v1', title: 'Episode One' }]);
-    expect(anchor.click).toHaveBeenCalledTimes(1);
-    expect(anchor.download).toMatch(/^palpal-watched-\d{4}-\d{2}-\d{2}\.json$/);
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:test');
-    const exported = JSON.parse(await exportedBlob!.text());
-    expect(exported).toMatchObject({
-      version: 1,
-      watched: [{ video_id: 'v1', title: 'Episode One' }],
-    });
-
-    class FakeFileReader {
-      result: string | null = null;
-      onload: ((event: { target: FakeFileReader }) => void) | null = null;
-      onerror: (() => void) | null = null;
-      readAsText(file: { textContent: string }) {
-        this.result = file.textContent;
-        queueMicrotask(() => this.onload?.({ target: this }));
-      }
-    }
-    vi.stubGlobal('FileReader', FakeFileReader);
-
-    const rich = await watchlist.importWatched({
-      textContent: JSON.stringify({
-        version: 1,
-        watched: [{ video_id: 'v2' }, { video_id: '' }, { video_id: 3 }],
-      }),
-    } as unknown as File);
-    expect(rich).toBe(1);
-    expect(watchlist.getWatchedVideoIds().has('v2')).toBe(true);
-
-    const plain = await watchlist.importWatched({
-      textContent: JSON.stringify(['v2', 'v3', 7]),
-    } as unknown as File);
-    expect(plain).toBe(1);
-    expect(watchlist.getWatchedVideoIds().has('v3')).toBe(true);
-
-    await expect(watchlist.importWatched({
-      textContent: JSON.stringify({ nope: true }),
-    } as unknown as File)).rejects.toThrow('Unrecognised format');
   });
 });
 

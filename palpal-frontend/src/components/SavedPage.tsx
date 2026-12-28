@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Trash2, Clock, Play, BookmarkX, ChevronDown, Loader2 } from 'lucide-react';
 import { getSavedChunks, unsaveChunk, clearSavedChunks, MAX_SAVED_CHUNKS, type SavedChunk } from '@/lib/cookies';
-import ChunkNotes from '@/components/ChunkNotes';
 import ChunkContextView from '@/components/ChunkContextView';
 import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
 import { trackFeature, trackOpen } from '@/lib/analytics';
@@ -214,9 +213,6 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                       <p className="text-body">
                         {chunk.text}
                       </p>
-
-                      {/* Notes section */}
-                      <ChunkNotes chunkId={chunk.id} />
                     </div>
                   </div>
 

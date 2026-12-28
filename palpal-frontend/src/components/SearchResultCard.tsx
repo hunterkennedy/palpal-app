@@ -9,7 +9,6 @@ import {
   Calendar,
   ChevronDown,
   Loader2,
-  CheckCircle2,
 } from 'lucide-react';
 import Image from 'next/image';
 import sanitizeHtml from 'sanitize-html';
@@ -17,7 +16,6 @@ import { SearchHit } from '@/types';
 import { PodcastConfig } from '@/types/podcast';
 import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
 import { trackFeature, trackOpen } from '@/lib/analytics';
-import ChunkNotes from '@/components/ChunkNotes';
 import ChunkContextView from '@/components/ChunkContextView';
 import { ConductorChunk } from '@/lib/conductor';
 
@@ -66,7 +64,6 @@ interface SearchResultCardProps {
   groupKey: string;
   index: number;
   isSaved: boolean;
-  isWatched?: boolean;
   onSaveToggle: (hit: SearchHit, event: React.MouseEvent) => void;
   podcasts?: PodcastConfig[];
 }
@@ -76,7 +73,6 @@ export default function SearchResultCard({
   groupKey,
   index,
   isSaved,
-  isWatched = false,
   onSaveToggle,
   podcasts,
 }: SearchResultCardProps) {
@@ -189,13 +185,6 @@ export default function SearchResultCard({
               <span>{formatPublicationDate(hit.publication_date)}</span>
             </div>
           )}
-
-          {isWatched && (
-            <div className="flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--success)' }}>
-              <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-              <span>Watched</span>
-            </div>
-          )}
         </div>
 
         <div className="prose max-w-none">
@@ -217,7 +206,6 @@ export default function SearchResultCard({
           )}
         </div>
 
-        {hit.id && isSaved && <ChunkNotes chunkId={hit.id} />}
       </div>
 
       <div className="flex items-center justify-between">

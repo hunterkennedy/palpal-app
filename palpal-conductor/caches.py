@@ -1,37 +1,15 @@
 """
-Shared TTL caches for the public /episodes and /podcasts endpoints.
+Shared TTL cache for the public /podcasts endpoint.
 
-Lives in its own module (rather than main.py) so pipeline.py and
-activities/discovery.py can bust the episodes cache from wherever an
-episode's status actually changes, without a circular import on main.
+Lives in its own module (rather than main.py) so admin podcast/source actions
+can bust the cache from wherever config changes, without a circular import on
+main.
 """
 
 import time
 
-EPISODES_TTL = 300.0
-_episodes_cache: dict = {"data": None, "fetched_at": 0.0}
-
 PODCASTS_TTL = 600.0
 _podcasts_cache: dict = {"data": None, "fetched_at": 0.0}
-
-
-def get_episodes():
-    if (
-        _episodes_cache["data"] is not None
-        and time.monotonic() - _episodes_cache["fetched_at"] < EPISODES_TTL
-    ):
-        return _episodes_cache["data"]
-    return None
-
-
-def set_episodes(data) -> None:
-    _episodes_cache["data"] = data
-    _episodes_cache["fetched_at"] = time.monotonic()
-
-
-def bust_episodes_cache() -> None:
-    _episodes_cache["data"] = None
-    _episodes_cache["fetched_at"] = 0.0
 
 
 def get_podcasts():

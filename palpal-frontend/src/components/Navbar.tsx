@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import Image from 'next/image';
-import { Search, Heart, Tv2, Info } from 'lucide-react';
+import { Search, Heart, Info } from 'lucide-react';
 
 interface NavbarProps {
   currentPage: string;
@@ -29,10 +29,6 @@ export default function Navbar({ currentPage }: NavbarProps) {
             <Heart className="w-4 h-4 mr-2" />
             Saved
           </Link>
-          <Link href="/watchlist" aria-current={currentPage === 'watchlist' ? 'page' : undefined} className={`${getButtonClasses('watchlist')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
-            <Tv2 className="w-4 h-4 mr-2" />
-            Watchlist
-          </Link>
           <Link href="/about" aria-current={currentPage === 'about' ? 'page' : undefined} className={`${getButtonClasses('about')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
             <Info className="w-4 h-4 mr-2" />
             About
@@ -56,9 +52,6 @@ export default function Navbar({ currentPage }: NavbarProps) {
           </Link>
           <Link href="/saved" aria-current={currentPage === 'saved' ? 'page' : undefined} className={`${getButtonClasses('saved')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Saved">
             <Heart className="w-4 h-4" />
-          </Link>
-          <Link href="/watchlist" aria-current={currentPage === 'watchlist' ? 'page' : undefined} className={`${getButtonClasses('watchlist')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Watchlist">
-            <Tv2 className="w-4 h-4" />
           </Link>
           <Link href="/about" aria-current={currentPage === 'about' ? 'page' : undefined} className={`${getButtonClasses('about')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="About">
             <Info className="w-4 h-4" />

@@ -3,7 +3,6 @@ import logging
 from datetime import datetime
 from typing import TypedDict
 
-import caches
 import db
 import pipeline_settings as settings
 
@@ -221,9 +220,6 @@ async def apply_discovery_results(
         reactivated_count = int(reactivated.split()[-1])
         if reactivated_count:
             logger.info(f"Source {source_id}: reactivated {reactivated_count} previously-orphaned episode(s)")
-
-    if new_episodes or auto_blacklisted or retro_count or orphaned_count or reactivated_count:
-        caches.bust_episodes_cache()
 
     return new_episodes, reactivated_count
 

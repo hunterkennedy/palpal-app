@@ -13,9 +13,9 @@ export default function Footer() {
           <Link href="/pp" className="nav-link hover:text-orange-300 transition-colors duration-200">
             Privacy Policy
           </Link>
-          <Link href="/whats-new" className="nav-link hover:text-orange-300 transition-colors duration-200 flex items-center gap-1.5">
-            What's New{version && <span className="opacity-50">v{version}</span>}
-          </Link>
+          {version && (
+            <span className="opacity-50">v{version}</span>
+          )}
         </div>
       </div>
     </footer>

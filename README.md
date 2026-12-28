@@ -10,7 +10,7 @@
 
 palpal is a self-hosted podcast search engine. Every episode gets discovered, downloaded, transcribed, chunked, and indexed. You type a phrase, you get back the clip — with a link to the timestamp.
 
-The whole stack lives here: database, job queue, search, and frontend. The only thing outside Docker is [blurb](https://github.com/hunterkennedy/blurb), a pull-worker that runs on GPU hardware you already have — a gaming PC, a home server, anything with a decent card. Blurb connects outbound to conductor to pick up work; it doesn't need to be reachable from the outside.
+The whole stack lives here: database, job queue, search, and frontend. The only thing outside containers is [blurb](https://github.com/hunterkennedy/blurb), a pull-worker that runs on GPU hardware you already have — a gaming PC, a home server, anything with a decent card. Blurb connects outbound to conductor to pick up work; it doesn't need to be reachable from the outside.
 
 Everything that needs your YouTube/Patreon login — discovery and audio download — runs on blurb, using cookies that live only on blurb's own disk. Conductor, which is the one part of the stack reachable from the internet, never sees those credentials. It only ever hands out source URLs and receives back episode metadata and transcripts.
 
@@ -41,8 +41,28 @@ Everything in the pipeline is automatic once configured. Conductor enqueues a `d
 
 ## Prerequisites
 
-- **Docker + Docker Compose**
+- **Podman + a Compose provider** (Docker + Docker Compose works too)
 - **[blurb](https://github.com/hunterkennedy/blurb)** running somewhere with a GPU. Blurb connects *outbound* to conductor to claim jobs — no inbound ports or firewall rules needed on the blurb side. Configure blurb with `WEB_URL` pointing at your conductor and the same `BLURB_API_KEY` set on both sides. Your YouTube/Patreon cookies are configured on blurb, not here — see blurb's README.
+
+### Installing Podman
+
+**Arch / CachyOS:** `podman` pulls in a network stack (`netavark`). CachyOS lists it twice (`cachyos-extra-v3` and `extra`); pick either — they are the same version, and the default `cachyos-extra-v3` build is the CachyOS-optimized one. Install with a Compose provider:
+
+```bash
+sudo pacman -S podman podman-compose
+```
+
+If your `podman compose` uses the Docker Compose provider instead, install `docker-compose` and start the Podman socket for your user:
+
+```bash
+systemctl --user enable --now podman.socket
+```
+
+**Fedora/RHEL:** `sudo dnf install podman podman-compose`
+
+**Debian/Ubuntu:** `sudo apt install podman podman-compose`
+
+Verify with `podman info`. Everything below uses `podman compose`; substitute `docker compose` if you're on Docker.
 
 ---
 
@@ -63,14 +83,12 @@ Edit `.env`:
 | `APP_PORT` | Port the frontend listens on (default `3001`) |
 | `ADMIN_PASSWORD` | Password for the admin panel login page |
 
-> **Fedora/RHEL (SELinux):** the `:z` suffix on bind mounts in `docker-compose.yml` is already set. Without it Postgres can't read the init scripts.
-
 ---
 
 ## Start
 
 ```bash
-docker compose up -d
+podman compose up -d
 ```
 
 Three services come up:
@@ -84,8 +102,8 @@ Three services come up:
 Check everything started cleanly:
 
 ```bash
-docker compose ps
-docker logs palpal-conductor
+podman compose ps
+podman logs palpal-conductor
 ```
 
 ---
@@ -110,7 +128,7 @@ as things happen instead of on a polling timer.
 - **Podcasts** — podcast metadata, drag-free ordering, and per-source config
   (URL, site, title exclusions, enabled state, last discovery result). Run
   discovery for one source, one podcast, or everything.
-- **Content** — What's New entries and the rotating search-bar placeholders.
+- **Content** — the rotating search-bar placeholders.
 - **Settings** — auto-discovery/auto-download, duration floor, chunk size,
   scheduler state, re-chunking, and job-history cleanup.
 
@@ -143,7 +161,7 @@ The admin panel shows pipeline health, recent failures, and lets you retry episo
 For logs:
 
 ```bash
-docker logs -f palpal-conductor
+podman logs -f palpal-conductor
 ```
 
 ### Common failure patterns
@@ -163,7 +181,7 @@ docker logs -f palpal-conductor
 
 ```bash
 git pull
-docker compose up -d --build
+podman compose up -d --build
 ```
 
 ---
@@ -172,11 +190,15 @@ docker compose up -d --build
 
 ```bash
 # Wipe everything and start fresh (deletes all episodes and transcripts)
-docker compose down -v && docker compose up -d
+podman compose down -v && podman compose up -d
 
 # Restart one service without touching data
-docker compose restart palpal-conductor
+podman compose restart palpal-conductor
 
 # Rebuild and recreate one service
-docker compose up -d --build --force-recreate palpal-conductor
+podman compose up -d --build --force-recreate palpal-conductor
 ```
+
+### Local development (VS Code tasks)
+
+`.vscode/tasks.json` runs the stack with `podman compose`: **Start DB** brings up Postgres, **Run conductor (live)** runs it from `palpal-conductor/.venv` with reload against `palpal-conductor/.env.dev`, and **Start backend** builds/restarts Postgres + conductor in containers. The live task expects `palpal-conductor/.env.dev` to exist (copy from `palpal-conductor/.env.example`).

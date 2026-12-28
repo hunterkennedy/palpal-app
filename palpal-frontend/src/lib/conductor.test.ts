@@ -2,9 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   checkHealth,
   getChunks,
-  getEpisodes,
   getPodcasts,
-  getWhatsNew,
   searchChunks,
 } from './conductor';
 
@@ -80,43 +78,10 @@ describe('conductor server client', () => {
     await expect(getChunks('chunk-1', 3)).rejects.toThrow('/chunks error: 500');
   });
 
-  it('maps only allowlisted public episode fields', async () => {
-    vi.mocked(fetch).mockResolvedValue(jsonResponse([
-      {
-        id: 'e1', video_id: 'v1', title: 'Episode', publication_date: '2026-01-02',
-        podcast_id: 'pal', podcast_name: 'PAL', site: 'youtube', duration_seconds: 42,
-        youtube_url: 'https://youtube.com/watch?v=v1',
-        status: 'processed', blacklisted: false, source_name: 'secret-source',
-        error_message: 'secret error', created_at: '2026-01-01',
-      },
-    ]));
-    const episodes = await getEpisodes();
-    expect(episodes).toEqual([{
-      id: 'e1', video_id: 'v1', title: 'Episode', publication_date: '2026-01-02',
-      podcast_id: 'pal', podcast_name: 'PAL', site: 'youtube', duration_seconds: 42,
-      youtube_url: 'https://youtube.com/watch?v=v1',
-    }]);
-
-    vi.mocked(fetch).mockResolvedValue(jsonResponse({ not: 'an array' }));
-    expect(await getEpisodes()).toEqual([]);
-
-    vi.mocked(fetch).mockResolvedValue(new Response('', { status: 500 }));
-    await expect(getEpisodes()).rejects.toThrow('/episodes error: 500');
-  });
-
-  it('fetches podcasts, whats-new, and health, handling failures', async () => {
+  it('fetches podcasts and health, handling failures', async () => {
     vi.mocked(fetch).mockResolvedValue(jsonResponse([{ id: 'pal', display_name: 'PAL' }]));
     expect(await getPodcasts()).toEqual([{ id: 'pal', display_name: 'PAL' }]);
     expect(new URL(vi.mocked(fetch).mock.calls[0][0] as string).pathname).toBe('/podcasts');
-
-    vi.mocked(fetch).mockResolvedValue(jsonResponse([{ id: 1, content: 'hi', posted_at: '2026-01-01' }]));
-    expect(await getWhatsNew()).toHaveLength(1);
-
-    vi.mocked(fetch).mockResolvedValue(new Response('', { status: 503 }));
-    expect(await getWhatsNew()).toEqual([]);
-
-    vi.mocked(fetch).mockRejectedValue(new Error('network'));
-    expect(await getWhatsNew()).toEqual([]);
 
     vi.mocked(fetch).mockResolvedValue(jsonResponse({ status: 'ok' }));
     expect(await checkHealth()).toEqual({ status: 'ok' });

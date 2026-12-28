@@ -3,11 +3,6 @@ services:
   postgres:
     image: docker.io/library/postgres:16-alpine
     container_name: palpal-postgres
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
     security_opt:
       - no-new-privileges:true
     environment:
@@ -31,11 +26,6 @@ services:
   palpal-frontend:
     image: ghcr.io/hunterkennedy/palpal-frontend:${IMAGE_TAG:-latest}
     container_name: palpal-frontend
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -65,11 +55,6 @@ services:
   palpal-conductor:
     image: ghcr.io/hunterkennedy/palpal-conductor:${IMAGE_TAG:-latest}
     container_name: palpal-conductor
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -83,6 +68,7 @@ services:
       - B2_KEY_ID=${B2_KEY_ID}
       - B2_APP_KEY=${B2_APP_KEY}
       - B2_BUCKET=${B2_BUCKET}
+      - B2_DISABLED=${B2_DISABLED:-}
     ports:
       - "127.0.0.1:${CONDUCTOR_PORT}:${CONDUCTOR_PORT}"
     depends_on:

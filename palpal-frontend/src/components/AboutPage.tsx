@@ -1,6 +1,7 @@
 'use client';
 
 import Image from 'next/image';
+import Link from 'next/link';
 import PageViewTracker from '@/components/PageViewTracker';
 import { GithubIcon } from '@/components/GithubIcon';
 
@@ -19,6 +20,62 @@ export default function AboutPage() {
 
       {/* Main Content */}
       <div className="section-container">
+        {/* What's New */}
+        <section>
+          <div className="card-primary">
+            <h2 className="heading-secondary">What&apos;s New</h2>
+            <div className="text-body space-y-4">
+              <div>
+                <div className="text-meta mb-1">October 30, 2026</div>
+                <p>Added Those Good Old Fashioned Values. Episodes should begin in soon.</p>
+              </div>
+              <div>
+                <div className="text-meta mb-1">October 30, 2026</div>
+                <p>
+                  Added some analytics to the search and logging so I can see what needs improvement.
+                  I do not capture any PII, but please see the{' '}
+                  <Link href="/pp" className="underline hover:text-orange-300 transition-colors duration-200">
+                    Privacy Policy
+                  </Link>{' '}
+                  for more info.
+                </p>
+              </div>
+              <div>
+                <div className="text-meta mb-1">July 21, 2026</div>
+                <p>Added Pendejo Time</p>
+              </div>
+              <div>
+                <div className="text-meta mb-1">July 21, 2026</div>
+                <p>
+                  Site has not been updated in a while - sorry! Got the auto updating working again.
+                  <br />
+                  Pods should begin flowing again. Going to add some new pods once I confirm it&apos;s working.
+                </p>
+              </div>
+              <div>
+                <div className="text-meta mb-1">April 6, 2026</div>
+                <p>
+                  Updated Node version
+                  <br />
+                  Fixed some random crashes
+                </p>
+              </div>
+              <div>
+                <div className="text-meta mb-1">March 26, 2026</div>
+                <p>
+                  V3.0 is here!
+                  <br />
+                  - app has been redesigned for hands-off automatic transcription
+                  <br />
+                  - palpal is now open source (see About page)
+                  <br />
+                  - more pods have been added with more on the way
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* Story Section */}
         <section>
           <div className="card-primary">

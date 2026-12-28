@@ -5,7 +5,6 @@ from urllib.error import HTTPError
 import pytest
 
 import analytics
-import caches
 import pipeline
 import source_rebind
 import worker_status
@@ -309,7 +308,6 @@ async def test_apply_discovery_results_filters_blacklists_and_orphans(monkeypatc
         return 60
 
     monkeypatch.setattr("activities.discovery.settings.get_int", fake_get_int)
-    monkeypatch.setattr(caches, "bust_episodes_cache", lambda: None)
     conn = FakeConn(
         fetchrow_results=[{"id": "ep-new"}, {"id": "ep-short"}],
         execute_result="UPDATE 1",
@@ -362,7 +360,6 @@ async def test_pipeline_job_enqueue_and_cancel_helpers(monkeypatch):
         return 0
 
     monkeypatch.setattr(pipeline.settings, "get_int", fake_get_int)
-    monkeypatch.setattr(caches, "bust_episodes_cache", lambda: None)
 
     pool = FakePool(
         fetch_results=[[{"episode_id": "ep-1", "video_id": "v1", "site": "youtube", "source_url": "https://youtube.com/watch?v=v1"}]],
@@ -482,7 +479,7 @@ async def test_analytics_record_search_and_open(monkeypatch):
     ) is False
     assert await analytics.record_feature(
         feature="notes", action="delete", client_ip="203.0.113.9",
-    ) is True
+    ) is False
     assert await analytics.record_feature(
         feature="unknown", action="view", client_ip="203.0.113.9",
     ) is False

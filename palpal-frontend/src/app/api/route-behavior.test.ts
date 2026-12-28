@@ -156,7 +156,7 @@ describe('analytics ingestion routes', () => {
 
   it('feature route enforces privacy, allowlist, and admin exclusion', async () => {
     const { POST } = await loadAnalyticsFeature();
-    const body = { feature: 'watchlist', action: 'view' };
+    const body = { feature: 'filters', action: 'applied' };
 
     const gpc = await POST(jsonRequest('https://palpal.example/api/analytics/feature', body, { 'sec-gpc': '1' }));
     const dnt = await POST(jsonRequest('https://palpal.example/api/analytics/feature', body, { dnt: '1' }));
@@ -172,7 +172,7 @@ describe('analytics ingestion routes', () => {
       body: 'x'.repeat(2000),
     }));
     const unknown = await POST(jsonRequest('https://palpal.example/api/analytics/feature', {
-      feature: 'watchlist', action: 'free text',
+      feature: 'filters', action: 'free text',
     }));
     const unknownFeature = await POST(jsonRequest('https://palpal.example/api/analytics/feature', {
       feature: 'made-up', action: 'view',
@@ -202,13 +202,6 @@ describe('analytics ingestion routes', () => {
     expect((init.headers as Record<string, string>)['X-Forwarded-For']).toBe('203.0.113.9');
     expect(JSON.parse(String(init.body))).toEqual({ feature: 'saved_page', action: 'view' });
 
-    const notes = await POST(jsonRequest(
-      'https://palpal.example/api/analytics/feature',
-      { feature: 'notes', action: 'delete' },
-      { 'cf-connecting-ip': '203.0.113.9' },
-    ));
-    expect(notes.status).toBe(204);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

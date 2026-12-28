@@ -5,7 +5,6 @@ import { AlertTriangle, RefreshCw, ChevronDown, X } from 'lucide-react';
 import Image from 'next/image';
 import { SearchHit, ErrorState } from '@/types';
 import { saveChunk, unsaveChunk, isChunkSaved, MAX_SAVED_CHUNKS } from '@/lib/cookies';
-import { getWatchedVideoIds } from '@/lib/watchlist';
 import { SearchResultsSkeleton } from '@/components/LoadingSkeleton';
 import { PodcastConfig } from '@/types/podcast';
 import { GroupByOption } from '@/components/GroupByFilter';
@@ -33,13 +32,8 @@ interface SearchResultsProps {
 
 export default function SearchResults({ query, correctedQuery, relaxed = false, onSearchInstead, results, totalHits, error, isSearching, hasSearched, isLoadingMore, hasMore, onLoadMore, refreshSaveStatus, groupBy = 'none', podcasts }: SearchResultsProps) {
   const [savedChunkIds, setSavedChunkIds] = useState<Set<string>>(new Set());
-  const [watchedVideoIds, setWatchedVideoIds] = useState<Set<string>>(new Set());
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    setWatchedVideoIds(getWatchedVideoIds());
-  }, []);
-  
   // Function to update saved state
   const updateSavedState = useCallback(() => {
     const newSavedIds = new Set<string>();
@@ -305,7 +299,6 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
                   groupKey={groupKey}
                   index={index}
                   isSaved={hit.id ? savedChunkIds.has(hit.id) : false}
-                  isWatched={hit.video_id ? watchedVideoIds.has(hit.video_id) : false}
                   onSaveToggle={handleSaveToggle}
                   podcasts={podcasts}
                 />

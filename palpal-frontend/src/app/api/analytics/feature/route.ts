@@ -16,17 +16,12 @@ const FEATURE_ACTIONS = {
     'context_open', 'context_load_more', 'context_error',
   ],
   save: ['save', 'unsave'],
-  notes: ['save', 'delete'],
   saved_page: [
     'view', 'clear_all', 'context_open',
     'count_0', 'count_1_10', 'count_11_50', 'count_51_plus',
   ],
-  watchlist: [
-    'view', 'mark_watched', 'mark_unwatched', 'podcast_select', 'filter_change',
-    'sort_change', 'clear_all', 'export', 'import', 'open',
-  ],
   filters: ['modal_open', 'podcast_dropdown_open', 'applied'],
-  page: ['search', 'about', 'whats-new'],
+  page: ['search', 'about'],
 } as const;
 
 type Feature = keyof typeof FEATURE_ACTIONS;

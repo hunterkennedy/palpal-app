@@ -609,7 +609,6 @@ async def apply_source_rebind(source_id: str, job_id: str, *, auto_queue: bool =
                 counts,
             )
 
-    caches.bust_episodes_cache()
     caches.bust_podcasts_cache()
 
     if auto_queue and (counts["added"] or counts["reactivated"] or counts["retried"]):

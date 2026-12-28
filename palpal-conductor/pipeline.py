@@ -9,7 +9,6 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 import analytics
-import caches
 import db
 import pipeline_settings as settings
 from activities.discovery import (
@@ -199,8 +198,6 @@ async def _enqueue_process_jobs(rows) -> int:
             "UPDATE episodes SET status='downloading' WHERE id=$1::uuid", row["episode_id"]
         )
         created += 1
-    if created:
-        caches.bust_episodes_cache()
     return created
 
 
@@ -640,7 +637,6 @@ async def handle_process_complete(job_id: str, payload: dict, result: dict) -> N
             "UPDATE episodes SET status='failed', error_message=$1 WHERE id=$2::uuid", str(exc), episode_id,
         )
 
-    caches.bust_episodes_cache()
     await _check_consecutive_failure(episode_id)
 
 
@@ -680,7 +676,6 @@ async def handle_process_fail(job_id: str, payload: dict, error: str, error_type
         )
         await _check_consecutive_failure(episode_id)
 
-    caches.bust_episodes_cache()
 
 
 # --------------------------------------------------------------------------- #
@@ -713,7 +708,6 @@ async def recover_interrupted_downloads() -> None:
     n = int(result.split()[-1])
     if n:
         logger.warning("Startup recovery: %d episode(s) stuck in 'downloading' reset to discovered", n)
-        caches.bust_episodes_cache()
     else:
         logger.info("Startup recovery: no orphaned in-flight episodes found")
 

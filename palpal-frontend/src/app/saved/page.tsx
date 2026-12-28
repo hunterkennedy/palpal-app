@@ -5,7 +5,7 @@ import Footer from '@/components/Footer';
 
 export const metadata: Metadata = {
   title: 'Saved - palpal',
-  description: 'Saved podcast chunks and notes stored in your browser',
+  description: 'Saved podcast chunks stored in your browser',
 };
 
 export default function Saved() {

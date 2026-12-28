@@ -6,7 +6,7 @@ import { trackFeature } from '@/lib/analytics';
 export default function PageViewTracker({
   action,
 }: {
-  action: 'search' | 'about' | 'whats-new';
+  action: 'search' | 'about';
 }) {
   const tracked = useRef(false);
   useEffect(() => {

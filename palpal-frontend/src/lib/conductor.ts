@@ -84,44 +84,6 @@ export async function getChunks(chunkId: string, radius: number): Promise<Conduc
   return res.json();
 }
 
-export interface EpisodeInfo {
-  id: string;
-  video_id: string;
-  title: string;
-  publication_date: string | null;
-  podcast_id: string;
-  podcast_name: string;
-  site: string;
-  duration_seconds: number | null;
-  youtube_url: string;
-}
-
-export async function getEpisodes(): Promise<EpisodeInfo[]> {
-  const res = await fetch(`${getConductorUrl()}/episodes`, {
-    next: { revalidate: 300 },
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!res.ok) throw new Error(`Conductor /episodes error: ${res.status}`);
-
-  const data = await res.json();
-  if (!Array.isArray(data)) return [];
-
-  // Allowlist public fields. This endpoint feeds the public watchlist payload,
-  // so internal pipeline details must never be spread through from conductor.
-  return data.map((e: Record<string, unknown>) => ({
-    id: String(e.id),
-    video_id: String(e.video_id),
-    title: String(e.title),
-    publication_date: typeof e.publication_date === 'string' ? e.publication_date : null,
-    podcast_id: String(e.podcast_id),
-    podcast_name: String(e.podcast_name),
-    site: String(e.site),
-    duration_seconds: typeof e.duration_seconds === 'number' ? e.duration_seconds : null,
-    youtube_url: String(e.youtube_url),
-  }));
-}
-
-
 export async function checkHealth(): Promise<{ status: string }> {
   const res = await fetch(`${getConductorUrl()}/health`);
   if (!res.ok) {
@@ -151,20 +113,3 @@ export async function getPodcasts(): Promise<ConductorPodcast[]> {
   if (!res.ok) throw new Error(`Conductor /podcasts error: ${res.status}`);
   return res.json();
 }
-
-export interface WhatsNewEntry {
-  id: number;
-  content: string;
-  posted_at: string;
-}
-
-export async function getWhatsNew(): Promise<WhatsNewEntry[]> {
-  try {
-    const res = await fetch(`${getConductorUrl()}/whats-new`, { next: { revalidate: 3600 } });
-    if (!res.ok) return [];
-    return res.json();
-  } catch {
-    return [];
-  }
-}
-

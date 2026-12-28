@@ -1,12 +1,8 @@
-from datetime import date
-
 import httpx
 import pytest
 from fastapi.routing import APIRoute
 
-import caches
 import main
-from models import EpisodeInfo
 
 
 class FakePool:
@@ -70,39 +66,6 @@ def test_all_admin_and_worker_routes_have_auth_dependency():
     assert admin_routes
     assert worker_routes
     assert "/admin/attention/ignore" in admin_routes
-
-
-@pytest.mark.asyncio
-async def test_public_episodes_only_exposes_allowlisted_fields(monkeypatch):
-    assert set(EpisodeInfo.model_fields) == {
-        "id", "video_id", "title", "publication_date", "podcast_id",
-        "podcast_name", "site", "duration_seconds", "youtube_url",
-    }
-    rows = [{
-        "id": "ep-1",
-        "video_id": "vid-1",
-        "title": "Episode One",
-        "publication_date": date(2026, 1, 2),
-        "podcast_id": "pal",
-        "podcast_name": "Podcast About List",
-        "site": "youtube",
-        "duration_seconds": 123.0,
-    }]
-    monkeypatch.setattr(main.db, "get_pool", lambda: FakePool(fetch_rows=rows))
-    caches.bust_episodes_cache()
-    try:
-        async with make_client() as client:
-            res = await client.get("/episodes")
-        assert res.status_code == 200
-        data = res.json()
-        assert len(data) == 1
-        assert set(data[0]) == {
-            "id", "video_id", "title", "publication_date", "podcast_id",
-            "podcast_name", "site", "duration_seconds", "youtube_url",
-        }
-        assert data[0]["youtube_url"] == "https://youtube.com/watch?v=vid-1"
-    finally:
-        caches.bust_episodes_cache()
 
 
 @pytest.mark.asyncio

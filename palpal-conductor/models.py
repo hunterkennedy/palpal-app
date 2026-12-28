@@ -52,20 +52,6 @@ class ChunksResponse(BaseModel):
     has_more_after: bool
 
 
-class EpisodeInfo(BaseModel):
-    # Public /episodes payload. Pipeline internals (status, blacklist state,
-    # source names, timestamps) stay in /admin/episodes.
-    id: str
-    video_id: str
-    title: str
-    publication_date: Optional[Date]
-    podcast_id: str
-    podcast_name: str
-    site: str
-    duration_seconds: Optional[float]
-    youtube_url: str
-
-
 class EpisodeFilter(BaseModel):
     status: Optional[str] = None       # status, 'attention', 'blacklisted', or 'all'
     podcast_id: Optional[str] = None

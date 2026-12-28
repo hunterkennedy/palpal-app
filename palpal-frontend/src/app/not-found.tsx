@@ -24,8 +24,8 @@ export default function NotFound() {
           <Link href="/" className="btn-primary">
             Back to search
           </Link>
-          <Link href="/whats-new" className="btn-secondary">
-            What’s new
+          <Link href="/about" className="btn-secondary">
+            About
           </Link>
         </div>
       </div>

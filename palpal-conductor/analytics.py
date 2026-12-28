@@ -62,7 +62,6 @@ ALLOWED_FEATURE_ACTIONS: dict[str, tuple[str, ...]] = {
         "context_error",
     ),
     "save": ("save", "unsave"),
-    "notes": ("save", "delete"),
     "saved_page": (
         "view",
         "clear_all",
@@ -72,20 +71,8 @@ ALLOWED_FEATURE_ACTIONS: dict[str, tuple[str, ...]] = {
         "count_11_50",
         "count_51_plus",
     ),
-    "watchlist": (
-        "view",
-        "mark_watched",
-        "mark_unwatched",
-        "podcast_select",
-        "filter_change",
-        "sort_change",
-        "clear_all",
-        "export",
-        "import",
-        "open",
-    ),
     "filters": ("modal_open", "podcast_dropdown_open", "applied"),
-    "page": ("search", "about", "whats-new"),
+    "page": ("search", "about"),
 }
 
 # Search option dimensions are also enum-only so the dashboard can compare
