@@ -5,7 +5,7 @@
 services:
 
   postgres:
-    image: docker.io/library/postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae
+    image: docker.io/library/postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     container_name: palpal-postgres
     security_opt:
       - no-new-privileges:true
