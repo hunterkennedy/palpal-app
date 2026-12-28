@@ -17,6 +17,10 @@ export const metadata: Metadata = {
   description: "Search every word of your favorite podcasts",
 };
 
+// Nonce-based CSP requires per-request rendering so Next can attach the
+// request nonce to its scripts (see src/proxy.ts).
+export const dynamic = 'force-dynamic';
+
 export default async function RootLayout({
   children,
 }: Readonly<{

@@ -58,6 +58,14 @@ class FakePool:
             return self.execute_result(sql, args)
         return self.execute_result
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
 
 class FakeConn:
     def __init__(self, *, fetchrow_results=None, fetchval_results=None, execute_result="OK"):

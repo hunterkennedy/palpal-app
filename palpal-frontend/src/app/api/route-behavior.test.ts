@@ -22,7 +22,6 @@ beforeEach(() => {
     ...ORIGINAL_ENV,
     CONDUCTOR_URL: 'http://conductor.test',
     CONDUCTOR_ADMIN_KEY: 'admin-secret',
-    BLURB_API_KEY: 'worker-secret',
     JWT_SECRET: 'a-long-test-secret-that-is-at-least-32-chars',
     ADMIN_PASSWORD: 'admin-password',
     NODE_ENV: 'production',
@@ -40,10 +39,6 @@ afterEach(() => {
 
 async function loadAdminProxy() {
   return import('./admin/[...path]/route');
-}
-
-async function loadWorkerProxy() {
-  return import('./worker/[...path]/route');
 }
 
 async function loadAnalyticsSearch() {
@@ -255,7 +250,12 @@ describe('admin API proxy route', () => {
     const post = await POST(
       new NextRequest('https://palpal.example/api/admin/podcasts/order', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Host: 'palpal.example',
+          Origin: 'https://palpal.example',
+          'Sec-Fetch-Site': 'same-origin',
+        },
         body: JSON.stringify({ ids: ['a', 'b'] }),
       }),
       ctx(['podcasts', 'order']),
@@ -265,6 +265,40 @@ describe('admin API proxy route', () => {
     expect(postUrl).toBe('http://conductor.test/admin/podcasts/order');
     expect(postInit.method).toBe('POST');
     expect(postInit.body).toBe(JSON.stringify({ ids: ['a', 'b'] }));
+  });
+
+  it('rejects cross-site admin writes and unexpected upstream content types', async () => {
+    const { POST, GET } = await loadAdminProxy();
+    authState.cookie = await makeAdminToken();
+    const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
+
+    const crossSite = await POST(
+      new NextRequest('https://palpal.example/api/admin/podcasts/order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Host: 'palpal.example',
+          Origin: 'https://evil.example',
+          'Sec-Fetch-Site': 'cross-site',
+        },
+        body: '{}',
+      }),
+      ctx(['podcasts', 'order']),
+    );
+    expect(crossSite.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(new Response('<script>alert(1)</script>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    }));
+    const html = await GET(
+      new NextRequest('https://palpal.example/api/admin/overview', {
+        headers: { Host: 'palpal.example' },
+      }),
+      ctx(['overview']),
+    );
+    expect(html.status).toBe(502);
   });
 
   it('admin stream rejects unauthenticated requests and reports upstream failures', async () => {
@@ -281,80 +315,7 @@ describe('admin API proxy route', () => {
   });
 });
 
-describe('worker API proxy route', () => {
-  it('requires the worker key and allowlisted paths', async () => {
-    const { GET, POST } = await loadWorkerProxy();
-    const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
-
-    const badKey = await GET(
-      new NextRequest('https://palpal.example/api/worker/jobs/next', { headers: { 'X-API-Key': 'wrong' } }),
-      ctx(['jobs', 'next']),
-    );
-    expect(badKey.status).toBe(401);
-
-    const missingKey = await GET(
-      new NextRequest('https://palpal.example/api/worker/jobs/next'),
-      ctx(['jobs', 'next']),
-    );
-    expect(missingKey.status).toBe(401);
-
-    const badPath = await POST(
-      new NextRequest('https://palpal.example/api/worker/jobs/not-a-uuid/complete', {
-        method: 'POST',
-        headers: { 'X-API-Key': 'worker-secret' },
-        body: '{}',
-      }),
-      ctx(['jobs', 'not-a-uuid', 'complete']),
-    );
-    expect(badPath.status).toBe(404);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('forwards allowed GET and POST worker requests', async () => {
-    const { GET, POST } = await loadWorkerProxy();
-    const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
-
-    fetchMock.mockResolvedValueOnce(new Response('{"id":"job-1"}', {
-      status: 200, headers: { 'Content-Type': 'application/json' },
-    }));
-    const next = await GET(
-      new NextRequest('https://palpal.example/api/worker/jobs/next?x=1', {
-        headers: { 'X-API-Key': 'worker-secret', 'X-Worker-ID': 'worker-1' },
-      }),
-      ctx(['jobs', 'next']),
-    );
-    expect(next.status).toBe(200);
-    expect(await next.json()).toEqual({ id: 'job-1' });
-    const [nextUrl, nextInit] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(nextUrl).toBe('http://conductor.test/worker/jobs/next?x=1');
-    expect((nextInit.headers as Record<string, string>)['X-API-Key']).toBe('worker-secret');
-    expect((nextInit.headers as Record<string, string>)['X-Worker-ID']).toBe('worker-1');
-
-    const uuid = '00000000-0000-0000-0000-000000000001';
-    fetchMock.mockResolvedValueOnce(new Response('{"status":"ok"}', {
-      status: 200, headers: { 'Content-Type': 'application/json' },
-    }));
-    const progress = await POST(
-      new NextRequest(`https://palpal.example/api/worker/jobs/${uuid}/progress`, {
-        method: 'POST',
-        headers: {
-          'X-API-Key': 'worker-secret',
-          'X-Worker-ID': 'worker-1',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ stage: 'downloading', percent: 25 }),
-      }),
-      ctx(['jobs', uuid, 'progress']),
-    );
-    expect(progress.status).toBe(200);
-    const [progressUrl, progressInit] = fetchMock.mock.calls[1] as [string, RequestInit];
-    expect(progressUrl).toBe(`http://conductor.test/worker/jobs/${uuid}/progress`);
-    expect(progressInit.method).toBe('POST');
-    expect(new TextDecoder().decode(progressInit.body as ArrayBuffer)).toBe(
-      JSON.stringify({ stage: 'downloading', percent: 25 }),
-    );
-  });
-
+describe('podcast image route', () => {
   it('rejects invalid podcast image ids before contacting conductor', async () => {
     const { GET } = await import('./podcast-image/[id]/route');
     const req = new NextRequest('https://palpal.example/api/podcast-image/..');

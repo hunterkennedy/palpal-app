@@ -1,0 +1,12 @@
+# Extend gitleaks' default rules with an allowlist for the removed historical
+# local-dev env file. Its values were verified to be placeholders (the DB
+# password was literally "changeme" and the blurb token was never reused), so
+# keep secret scanning focused on real credentials in current/new commits.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Historical placeholder dev env file (removed in b2d128b)"
+paths = [
+  '''^palpal-conductor/\.env\.dev$''',
+]

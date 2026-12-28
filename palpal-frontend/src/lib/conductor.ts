@@ -1,3 +1,5 @@
+import 'server-only';
+
 /**
  * Server-side fetch wrapper for palpal-conductor API.
  * Uses CONDUCTOR_URL (runtime env, no NEXT_PUBLIC_ prefix).
@@ -62,7 +64,11 @@ export async function searchChunks(params: ConductorSearchParams, clientIp?: str
   const headers: Record<string, string> = {};
   if (clientIp) headers['X-Forwarded-For'] = clientIp;
 
-  const res = await fetch(`${getConductorUrl()}/search?${qs.toString()}`, { next: { revalidate: 300 }, headers });
+  const res = await fetch(`${getConductorUrl()}/search?${qs.toString()}`, {
+    next: { revalidate: 300 },
+    headers,
+    signal: AbortSignal.timeout(8000),
+  });
   if (!res.ok) {
     throw new Error(`Conductor /search error: ${res.status}`);
   }
@@ -77,7 +83,10 @@ export interface ConductorChunksResponse {
 
 export async function getChunks(chunkId: string, radius: number): Promise<ConductorChunksResponse> {
   const qs = new URLSearchParams({ chunk_id: chunkId, radius: String(radius) });
-  const res = await fetch(`${getConductorUrl()}/chunks?${qs.toString()}`, { next: { revalidate: 3600 } });
+  const res = await fetch(`${getConductorUrl()}/chunks?${qs.toString()}`, {
+    next: { revalidate: 3600 },
+    signal: AbortSignal.timeout(8000),
+  });
   if (!res.ok) {
     throw new Error(`Conductor /chunks error: ${res.status}`);
   }
@@ -85,7 +94,7 @@ export async function getChunks(chunkId: string, radius: number): Promise<Conduc
 }
 
 export async function checkHealth(): Promise<{ status: string }> {
-  const res = await fetch(`${getConductorUrl()}/health`);
+  const res = await fetch(`${getConductorUrl()}/health`, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) {
     throw new Error(`Conductor /health error: ${res.status}`);
   }

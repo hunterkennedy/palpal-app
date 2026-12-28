@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 
 import asyncpg
@@ -11,6 +12,7 @@ from apscheduler.triggers.cron import CronTrigger
 import analytics
 import db
 import pipeline_settings as settings
+from redaction import redact_text_urls
 from activities.discovery import (
     _coerce_filters,
     get_enabled_sources_by_site, get_source,
@@ -21,7 +23,13 @@ from source_rebind import build_reconcile_plan
 
 logger = logging.getLogger(__name__)
 
-_scheduler = AsyncIOScheduler()
+_scheduler = AsyncIOScheduler(
+    job_defaults={
+        "coalesce": True,
+        "max_instances": 1,
+        "misfire_grace_time": 300,
+    }
+)
 _dispatch_wakeup = asyncio.Event()
 _dispatch_task: asyncio.Task | None = None
 _consecutive_failures = 0
@@ -233,6 +241,7 @@ async def sync_process_jobs() -> int:
         JOIN sources s ON s.id = e.source_id
         JOIN podcasts p ON s.podcast_id = p.id
         WHERE e.status = 'discovered' AND e.blacklisted = FALSE AND e.title != ''
+          AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= now())
           AND NOT EXISTS (
               SELECT 1 FROM jobs j
               WHERE j.kind = 'process' AND j.status IN ('pending', 'claimed')
@@ -629,12 +638,17 @@ async def handle_process_complete(job_id: str, payload: dict, result: dict) -> N
     try:
         target_words = await settings.get_int("chunk_target_words") or 50
         await process_transcript(episode_id, transcript, target_words=target_words)
-        await pool.execute("UPDATE episodes SET status='processed' WHERE id=$1::uuid", episode_id)
+        await pool.execute(
+            "UPDATE episodes SET status='processed', failure_streak=0, next_attempt_at=NULL "
+            "WHERE id=$1::uuid",
+            episode_id,
+        )
         logger.info(f"Episode {episode_id} fully processed")
     except Exception as exc:
         logger.error(f"process_transcript failed for {episode_id}: {exc}")
         await pool.execute(
-            "UPDATE episodes SET status='failed', error_message=$1 WHERE id=$2::uuid", str(exc), episode_id,
+            "UPDATE episodes SET status='failed', error_message=$1 WHERE id=$2::uuid",
+            redact_text_urls(str(exc))[:2000], episode_id,
         )
 
     await _check_consecutive_failure(episode_id)
@@ -654,6 +668,7 @@ _PROCESS_ERROR_OUTCOME = {
 
 async def handle_process_fail(job_id: str, payload: dict, error: str, error_type: str | None) -> None:
     episode_id = payload["episode_id"]
+    error = redact_text_urls(error)[:2000]
 
     pool = db.get_pool()
     outcome = _PROCESS_ERROR_OUTCOME.get(error_type or "other", "failed")
@@ -661,18 +676,35 @@ async def handle_process_fail(job_id: str, payload: dict, error: str, error_type
     if outcome == "blacklisted":
         logger.info(f"Episode {episode_id} blacklisted: {error}")
         await pool.execute(
-            "UPDATE episodes SET status='blacklisted', blacklisted=TRUE, error_message=$1 WHERE id=$2::uuid",
+            "UPDATE episodes SET status='blacklisted', blacklisted=TRUE, error_message=$1, "
+            "next_attempt_at=NULL WHERE id=$2::uuid",
             error, episode_id,
         )
     elif outcome == "discovered":
-        logger.warning(f"Episode {episode_id} rate limited, will retry: {error}")
+        max_retries = int(os.environ.get("RATE_LIMIT_MAX_RETRIES", "8"))
+        logger.warning(f"Episode {episode_id} rate limited, will retry with backoff: {error}")
+        # Exponential backoff starting at 5 minutes, capped at 6 hours. Once the
+        # retry budget is exhausted the episode becomes failed so it needs an
+        # explicit retry instead of cycling forever.
         await pool.execute(
-            "UPDATE episodes SET status='discovered', error_message=NULL WHERE id=$1::uuid", episode_id,
+            """
+            UPDATE episodes
+            SET failure_streak = failure_streak + 1,
+                next_attempt_at = now() + make_interval(
+                    secs => LEAST(300 * POWER(2, LEAST(failure_streak, 5)), 21600)
+                ),
+                status = CASE WHEN failure_streak + 1 >= $2 THEN 'failed' ELSE 'discovered' END,
+                error_message = CASE WHEN failure_streak + 1 >= $2 THEN $1 ELSE NULL END
+            WHERE id = $3::uuid
+            """,
+            error, max_retries, episode_id,
         )
     else:
         logger.error(f"Episode {episode_id} failed ({error_type}): {error}")
         await pool.execute(
-            "UPDATE episodes SET status='failed', error_message=$1 WHERE id=$2::uuid", error, episode_id,
+            "UPDATE episodes SET status='failed', error_message=$1, next_attempt_at=NULL "
+            "WHERE id=$2::uuid",
+            error, episode_id,
         )
         await _check_consecutive_failure(episode_id)
 
@@ -714,16 +746,39 @@ async def recover_interrupted_downloads() -> None:
 
 async def reclaim_stuck_jobs() -> None:
     """
-    Reset jobs stuck in 'claimed' for more than 2 hours back to 'pending' (a
-    blurb worker likely died mid-job without reporting back), then reset any
+    Reset jobs stuck in 'claimed' with no recent progress (2+ hours since claim
+    or last progress report) back to 'pending' — a blurb worker likely died
+    mid-job without reporting back. Jobs that already used up their attempt
+    budget are marked failed instead of looping forever. Then reset any
     'downloading' episode left with no live job. Runs every 30 minutes.
     """
     pool = db.get_pool()
+    max_attempts = int(os.environ.get("JOB_MAX_ATTEMPTS", "3"))
+    exhausted = await pool.execute(
+        """
+        UPDATE jobs
+        SET status = 'failed', error = 'Reclaim: exceeded maximum attempts',
+            error_type = 'max_attempts'
+        WHERE status = 'claimed'
+          AND COALESCE(progress_at, claimed_at) < now() - interval '2 hours'
+          AND attempts >= $1
+        """,
+        max_attempts,
+    )
+    exhausted_n = int(exhausted.split()[-1])
+    if exhausted_n:
+        logger.warning(
+            "Marked %d stuck job(s) failed after exceeding %d attempt(s)",
+            exhausted_n, max_attempts,
+        )
     result = await pool.execute(
         """
-        UPDATE jobs SET status = 'pending', claimed_at = NULL, claimed_by_worker = NULL
-        WHERE status = 'claimed' AND claimed_at < now() - interval '2 hours'
-        """
+        UPDATE jobs SET status = 'pending'
+        WHERE status = 'claimed'
+          AND COALESCE(progress_at, claimed_at) < now() - interval '2 hours'
+          AND attempts < $1
+        """,
+        max_attempts,
     )
     n = int(result.split()[-1])
     if n:

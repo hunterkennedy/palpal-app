@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { verifyAdminToken } from '@/lib/auth';
 import { checkRateLimit, getClientIp } from '@/lib/validation';
+import { readBodyWithLimit } from '@/lib/body';
 
 const CONDUCTOR_URL = process.env.CONDUCTOR_URL;
 const ADMIN_KEY = process.env.CONDUCTOR_ADMIN_KEY;
@@ -56,7 +57,7 @@ function isSameOrigin(request: NextRequest): boolean {
   const fetchSite = request.headers.get('sec-fetch-site');
   if (fetchSite && fetchSite !== 'same-origin') return false;
 
-  return true;
+  return Boolean(origin) || fetchSite === 'same-origin';
 }
 
 export async function POST(request: NextRequest) {
@@ -79,12 +80,12 @@ export async function POST(request: NextRequest) {
     return noContent();
   }
 
-  const contentLength = Number(request.headers.get('content-length') || 0);
-  if (contentLength > 1024) return noContent();
+  const rawBody = await readBodyWithLimit(request, 1024);
+  if (!rawBody) return noContent();
 
   let parsed;
   try {
-    parsed = featureEventSchema.safeParse(JSON.parse(await request.text()));
+    parsed = featureEventSchema.safeParse(JSON.parse(new TextDecoder().decode(rawBody)));
   } catch {
     return noContent();
   }
@@ -102,6 +103,7 @@ export async function POST(request: NextRequest) {
       },
       body: JSON.stringify(parsed.data),
       cache: 'no-store',
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) {
       // Status only: never log the event body.

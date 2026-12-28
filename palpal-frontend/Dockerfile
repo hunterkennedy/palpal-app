@@ -1,4 +1,5 @@
-FROM node:26-alpine AS base
+# Pinned by digest (node:26-alpine); update tag + digest together via Dependabot.
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS base
 
 # Install dependencies only when needed
 FROM base AS deps
@@ -6,8 +7,8 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 # Install dependencies based on the preferred package manager
-COPY package.json package-lock.json* ./
-RUN npm ci
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 
 # Rebuild the source code only when needed
 FROM base AS builder
@@ -49,8 +50,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
 USER nextjs
 
-# Port is set at runtime via PORT env var (passed by docker-compose)
-EXPOSE 3000
+# Port is set at runtime via PORT env var (passed by docker-compose; default 3001)
+EXPOSE 3001
 
 # PORT and HOSTNAME will be set via env_file
 ENV HOSTNAME="0.0.0.0"

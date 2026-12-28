@@ -30,6 +30,7 @@ TIMEZONE = ZoneInfo(TIMEZONE_NAME)
 MAX_QUERY_LENGTH = 200
 MAX_PODCAST_IDS = 10
 MAX_FILTER_PODCAST_IDS = 50
+ALLOWED_SOURCE_SITES = ("youtube", "patreon", "rss")
 
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _URL_RE = re.compile(r"(https?://|www\.)", re.IGNORECASE)
@@ -306,7 +307,8 @@ async def record_search(
                     """
                     INSERT INTO analytics_podcast_daily
                         (day, podcast_id, filtered_searches)
-                    VALUES ($1, $2, 1)
+                    SELECT $1, $2, 1
+                    WHERE EXISTS (SELECT 1 FROM podcasts WHERE id = $2)
                     ON CONFLICT (day, podcast_id) DO UPDATE SET
                         filtered_searches = analytics_podcast_daily.filtered_searches + 1
                     """,
@@ -318,7 +320,8 @@ async def record_search(
                     """
                     INSERT INTO analytics_podcast_daily
                         (day, podcast_id, impressions)
-                    VALUES ($1, $2, 1)
+                    SELECT $1, $2, 1
+                    WHERE EXISTS (SELECT 1 FROM podcasts WHERE id = $2)
                     ON CONFLICT (day, podcast_id) DO UPDATE SET
                         impressions = analytics_podcast_daily.impressions + 1
                     """,
@@ -393,10 +396,17 @@ async def record_open(
         return False
 
     source_site = (source_site or "").strip()[:50] or None
+    if source_site not in ALLOWED_SOURCE_SITES:
+        source_site = None
     day = today()
     pool = db.get_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
+            podcast_exists = await conn.fetchval(
+                "SELECT 1 FROM podcasts WHERE id = $1", podcast_id
+            )
+            if not podcast_exists:
+                return False
             await conn.execute(
                 """
                 INSERT INTO analytics_search_daily (day, opens)

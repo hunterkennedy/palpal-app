@@ -42,7 +42,7 @@ Everything in the pipeline is automatic once configured. Conductor enqueues a `d
 ## Prerequisites
 
 - **Podman + a Compose provider** (Docker + Docker Compose works too)
-- **[blurb](https://github.com/hunterkennedy/blurb)** running somewhere with a GPU. Blurb connects *outbound* to conductor to claim jobs — no inbound ports or firewall rules needed on the blurb side. Configure blurb with `WEB_URL` pointing at your conductor and the same `BLURB_API_KEY` set on both sides. Your YouTube/Patreon cookies are configured on blurb, not here — see blurb's README.
+- **[blurb](https://github.com/hunterkennedy/blurb)** running somewhere with a GPU. Blurb connects *outbound* to the worker gateway to claim jobs — no inbound ports or firewall rules needed on the blurb side. Configure blurb with `WEB_URL` pointing at your worker gateway (or its public `/api/worker/*` route) and the same `BLURB_API_KEY` set on conductor, the worker gateway, and blurb. Your YouTube/Patreon cookies are configured on blurb, not here — see blurb's README.
 
 ### Installing Podman
 
@@ -72,16 +72,21 @@ Verify with `podman info`. Everything below uses `podman compose`; substitute `d
 cp .env.example .env
 ```
 
-Edit `.env`:
+Generate strong random secrets (for example `openssl rand -hex 32`), then edit `.env` and replace every `replace-with-*` placeholder. Both services refuse to start if required secrets are missing, too short, or left as example placeholders.
 
 | Variable | What it's for |
 |---|---|
-| `POSTGRES_PASSWORD` | Password for the Postgres user |
+| `POSTGRES_PASSWORD` | Password for the Postgres user (at least 16 random chars recommended) |
 | `DATABASE_URL` | Full connection string — update to match if you changed `POSTGRES_PASSWORD` |
-| `BLURB_API_KEY` | Shared secret between conductor and blurb — set the same value in your blurb config |
-| `CONDUCTOR_ADMIN_KEY` | Secret for the conductor admin API — make it strong |
+| `BLURB_API_KEY` | Shared worker secret used by conductor, the worker gateway, and blurb (≥16 chars) — set the same value in your blurb config. The frontend container does not receive it. |
+| `CONDUCTOR_ADMIN_KEY` | Secret for the conductor admin API (≥16 chars) — make it strong |
+| `ADMIN_PASSWORD_HASH` | Preferred: scrypt hash of the admin login password (frontend never sees the plaintext). Generate with `read -rsp "Admin password: " PW; echo; printf '%s' "$PW" \| npm --prefix palpal-frontend run --silent hash-password` |
+| `ADMIN_PASSWORD` | Deprecated plaintext fallback used only if `ADMIN_PASSWORD_HASH` is empty (≥8 chars); remove it once you switch to a hash |
+| `JWT_SECRET` | Secret used to sign admin session cookies (≥32 chars) — rotating it logs everyone out |
+| `WORKER_GATEWAY_PORT` | Local port for the worker-only gateway that holds `BLURB_API_KEY` (default `8002`) |
+| `B2_ENDPOINT_URL` / `B2_KEY_ID` / `B2_APP_KEY` / `B2_BUCKET` | Backblaze B2 transcript storage (or set `B2_DISABLED=true` for local/testing) |
+| `TRUSTED_PROXY_HEADER` | Which proxy-injected header carries the client IP for rate limiting: `cf-connecting-ip` (default), `x-real-ip`, `x-forwarded-for`, or `none` |
 | `APP_PORT` | Port the frontend listens on (default `3001`) |
-| `ADMIN_PASSWORD` | Password for the admin panel login page |
 
 ---
 
@@ -95,9 +100,10 @@ Three services come up:
 
 | Service | What it does | Default port |
 |---|---|---|
-| `postgres` | Database — schema and seed data applied automatically on first start | `5432` (localhost only) |
+| `postgres` | Database — conductor applies migrations and seed data automatically on startup | `5432` (localhost only) |
 | `palpal-conductor` | Pipeline + worker API | `$CONDUCTOR_PORT` (default `8000`, localhost only) |
-| `palpal-frontend` | Search UI + admin panel | `$APP_PORT` (default `3001`, localhost only) |
+| `palpal-worker-gateway` | Worker-only ingress holding `BLURB_API_KEY`; proxies `/api/worker/*` to conductor | `$WORKER_GATEWAY_PORT` (default `8002`, localhost only) |
+| `palpal-frontend` | Search UI + admin panel (no worker key) | `$APP_PORT` (default `3001`, localhost only) |
 
 Check everything started cleanly:
 
@@ -106,11 +112,25 @@ podman compose ps
 podman logs palpal-conductor
 ```
 
+### Worker gateway / blurb routing
+
+The frontend container no longer receives `BLURB_API_KEY` and no longer serves `/api/worker/*`. Instead, `palpal-worker-gateway` (nginx, port `WORKER_GATEWAY_PORT`, default `8002`) is the only public-tier container that holds the worker key, and it proxies only the worker protocol paths to conductor.
+
+- If blurb reaches the stack directly on a LAN, set its `WEB_URL` to `http://<host>:$WORKER_GATEWAY_PORT`.
+- If you publish palpal through a tunnel/reverse proxy, route only the `/api/worker/*` path to `127.0.0.1:$WORKER_GATEWAY_PORT` (keep everything else pointed at the frontend port). Existing blurb URLs that end in `/api/worker/...` continue to work unchanged.
+
+To stop giving the frontend the plaintext admin password, generate a hash and set `ADMIN_PASSWORD_HASH` in `.env` (then remove `ADMIN_PASSWORD`):
+
+```bash
+read -rsp "Admin password: " PW; echo
+printf '%s' "$PW" | npm --prefix palpal-frontend run --silent hash-password
+```
+
 ---
 
 ## Admin panel
 
-Open `http://localhost:$APP_PORT/admin` and log in with `ADMIN_PASSWORD`.
+Open `http://localhost:$APP_PORT/admin` and log in with the admin password (verified against `ADMIN_PASSWORD_HASH`, or the deprecated `ADMIN_PASSWORD` fallback).
 
 The admin console is a live console backed by conductor's job queue. It updates
 over a server-sent event stream, so counts, job state, and worker progress move

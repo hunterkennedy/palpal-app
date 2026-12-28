@@ -1,0 +1,59 @@
+# Worker-only ingress gateway for palpal-conductor.
+#
+# This is the only container besides conductor that receives BLURB_API_KEY.
+# The public frontend no longer holds the worker key or exposes /api/worker/*.
+# Existing blurb configs can keep using .../api/worker/* paths: point a tunnel
+# or reverse-proxy route for /api/worker/* at this container's port.
+#
+# Rendered by the official nginx image's envsubst entrypoint:
+#   ${CONDUCTOR_URL} and ${BLURB_API_KEY} come from the container environment.
+
+server {
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    client_max_body_size 65m;
+
+    access_log off;
+
+    if ($request_method !~ ^(GET|POST)$) {
+        return 405;
+    }
+
+    location = /health {
+        add_header Content-Type text/plain;
+        return 200 "ok\n";
+    }
+
+    location ~ "^/api/worker/(jobs/next|heartbeat)$" {
+        rewrite ^/api/worker/(.*)$ /worker/$1 break;
+        proxy_pass ${CONDUCTOR_URL};
+        proxy_http_version 1.1;
+        proxy_set_header X-API-Key "${BLURB_API_KEY}";
+        proxy_set_header X-Worker-ID $http_x_worker_id;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+    }
+
+    location ~ "^/api/worker/(jobs/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/(?:complete|fail|progress))$" {
+        rewrite ^/api/worker/(.*)$ /worker/$1 break;
+        proxy_pass ${CONDUCTOR_URL};
+        proxy_http_version 1.1;
+        proxy_set_header X-API-Key "${BLURB_API_KEY}";
+        proxy_set_header X-Worker-ID $http_x_worker_id;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+    }
+
+    location / {
+        return 404;
+    }
+}

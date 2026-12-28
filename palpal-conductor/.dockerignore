@@ -1,6 +1,9 @@
 # Dev environment
 .env*
 .venv/
+tests/
+pytest.ini
+requirements-dev.txt
 
 # Python artifacts
 __pycache__/

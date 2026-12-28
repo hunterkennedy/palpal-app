@@ -20,10 +20,3 @@ export function buildAdminUpstreamPath(parts: string[]): string | null {
   }
   return clean.join('/');
 }
-
-const WORKER_PATH_RE =
-  /^(?:jobs\/next|jobs\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\/(?:complete|fail|progress)|heartbeat)$/;
-
-export function isAllowedWorkerPath(joinedPath: string): boolean {
-  return WORKER_PATH_RE.test(joinedPath);
-}

@@ -1,3 +1,5 @@
+import 'server-only';
+
 /**
  * Read a request body into memory, refusing anything larger than maxBytes.
  * Checks Content-Length up front and enforces the limit while streaming so a

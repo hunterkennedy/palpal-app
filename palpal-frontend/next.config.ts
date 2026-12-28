@@ -1,10 +1,5 @@
 import type { NextConfig } from "next";
 
-const isDev = process.env.NODE_ENV !== 'production';
-const scriptSrc = isDev
-  ? "'self' 'unsafe-inline' 'unsafe-eval'"
-  : "'self' 'unsafe-inline'";
-
 const nextConfig: NextConfig = {
   output: 'standalone',
   // The repo has an empty lockfile at palpal-app/ for tooling; keep Next's
@@ -29,29 +24,17 @@ const nextConfig: NextConfig = {
   },
 
   async headers() {
+    // Content-Security-Policy is generated per-request with a nonce in
+    // src/proxy.ts; the static headers below apply to every route.
     const securityHeaders = [
-      {
-        key: 'Content-Security-Policy',
-        value: `
-          default-src 'self';
-          script-src ${scriptSrc};
-          style-src 'self' 'unsafe-inline';
-          img-src 'self' data: blob: https://img.youtube.com;
-          font-src 'self' data:;
-          connect-src 'self' https://www.youtube.com https://patreon.com https://www.twitch.tv https://ko-fi.com;
-          frame-src https://www.youtube.com https://ko-fi.com;
-          frame-ancestors 'none';
-          object-src 'none';
-          base-uri 'self';
-          form-action 'self';
-          upgrade-insecure-requests;
-        `.replace(/\s+/g, ' ').trim()
-      },
       { key: 'X-Content-Type-Options', value: 'nosniff' },
       { key: 'X-Frame-Options', value: 'DENY' },
       { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-      { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), interest-cohort=()' },
+      { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), browsing-topics=()' },
       { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
+      { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+      { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
+      { key: 'X-Permitted-Cross-Domain-Policies', value: 'none' },
     ];
 
     return [
@@ -60,20 +43,10 @@ const nextConfig: NextConfig = {
         headers: securityHeaders,
       },
       {
-        // Authenticated and worker endpoints must never be stored by a shared
+        // Authenticated admin endpoints must never be stored by a shared
         // cache. Public API routes set their own Cache-Control headers.
         source: '/api/admin/:path*',
-        headers: [
-          ...securityHeaders,
-          { key: 'Cache-Control', value: 'private, no-store, no-transform' },
-        ],
-      },
-      {
-        source: '/api/worker/:path*',
-        headers: [
-          ...securityHeaders,
-          { key: 'Cache-Control', value: 'private, no-store' },
-        ],
+        headers: [{ key: 'Cache-Control', value: 'private, no-store, no-transform' }],
       },
     ];
   },

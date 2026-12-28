@@ -6,7 +6,7 @@ import { getSavedChunks, unsaveChunk, clearSavedChunks, MAX_SAVED_CHUNKS, type S
 import ChunkContextView from '@/components/ChunkContextView';
 import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
 import { trackFeature, trackOpen } from '@/lib/analytics';
-import { ConductorChunk } from '@/lib/conductor';
+import type { ConductorChunk } from '@/lib/conductor';
 import ConfirmDialog from '@/components/ConfirmDialog';
 
 interface ContextData {

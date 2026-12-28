@@ -1,3 +1,4 @@
+import 'server-only';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { SignJWT, jwtVerify } from 'jose';
 
@@ -14,21 +15,25 @@ function getSecret(): Uint8Array {
 }
 
 /**
- * Binds a session token to the current admin password. Changing
- * ADMIN_PASSWORD makes every previously issued token fail verification.
+ * Binds a session token to the current admin credential material. Changing
+ * ADMIN_PASSWORD_HASH (or the legacy ADMIN_PASSWORD) makes every previously
+ * issued token fail verification.
  */
 function getPasswordFingerprint(): string | null {
   const secret = process.env.JWT_SECRET;
+  const passwordHash = process.env.ADMIN_PASSWORD_HASH?.trim();
   const password = process.env.ADMIN_PASSWORD;
-  if (!secret || !password) return null;
+  if (!secret || (!passwordHash && !password)) return null;
+  const material = passwordHash || password!;
+  const domain = passwordHash ? 'admin-password-hash' : 'admin-password';
   return createHmac('sha256', secret)
-    .update(`admin-password:${password}`)
+    .update(`${domain}:${material}`)
     .digest('base64url');
 }
 
 export async function createAdminToken(): Promise<string> {
   const fingerprint = getPasswordFingerprint();
-  if (!fingerprint) throw new Error('ADMIN_PASSWORD is not set');
+  if (!fingerprint) throw new Error('ADMIN_PASSWORD_HASH or ADMIN_PASSWORD is not set');
 
   return new SignJWT({ role: 'admin', pwv: fingerprint })
     .setProtectedHeader({ alg: ALGORITHM })

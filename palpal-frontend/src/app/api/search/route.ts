@@ -53,6 +53,16 @@ export async function GET(request: NextRequest) {
 
   const searchParams = request.nextUrl.searchParams;
   const rawQuery = searchParams.get('q');
+  // Reject oversized raw queries before running any regex sanitization.
+  if (rawQuery && rawQuery.length > 500) {
+    return NextResponse.json(
+      {
+        error: 'Invalid input parameters',
+        details: [{ field: 'q', message: 'Search query too long' }],
+      },
+      { status: 400 },
+    );
+  }
   const rawLimit = searchParams.get('limit');
   const rawPodcastId = searchParams.get('podcast_id');
   const rawPage = searchParams.get('page');

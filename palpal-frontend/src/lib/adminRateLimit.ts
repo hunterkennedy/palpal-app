@@ -1,3 +1,5 @@
+import 'server-only';
+
 /**
  * Small fixed-window rate limiter for the admin surface.
  *

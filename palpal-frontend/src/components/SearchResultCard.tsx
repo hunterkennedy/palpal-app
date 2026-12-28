@@ -17,7 +17,7 @@ import { PodcastConfig } from '@/types/podcast';
 import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
 import { trackFeature, trackOpen } from '@/lib/analytics';
 import ChunkContextView from '@/components/ChunkContextView';
-import { ConductorChunk } from '@/lib/conductor';
+import type { ConductorChunk } from '@/lib/conductor';
 
 // Postgres ts_headline only inserts <mark>; allow exactly that tag and no
 // attributes rather than relying on a regex to strip everything else.

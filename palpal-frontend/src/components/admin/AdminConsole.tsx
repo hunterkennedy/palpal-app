@@ -820,9 +820,15 @@ export default function AdminConsole() {
               <span className={`ac-dot ${live.liveState === 'live' ? 'online' : live.liveState === 'reconnecting' ? 'warn' : ''}`} />
               {liveLabel}
             </div>
-            <a href="/admin/logout" className="ac-nav-item" style={{ padding: '7px 10px' }}>
-              <LogOut size={14} /> Log out
-            </a>
+            <form action="/admin/logout" method="post" style={{ margin: 0 }}>
+              <button
+                type="submit"
+                className="ac-nav-item"
+                style={{ padding: '7px 10px', width: '100%', background: 'none', border: 0, cursor: 'pointer' }}
+              >
+                <LogOut size={14} /> Log out
+              </button>
+            </form>
           </div>
         </aside>
 

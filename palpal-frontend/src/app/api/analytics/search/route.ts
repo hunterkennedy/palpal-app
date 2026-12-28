@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { verifyAdminToken } from '@/lib/auth';
 import { checkRateLimit, getClientIp, sanitizeInput } from '@/lib/validation';
+import { readBodyWithLimit } from '@/lib/body';
 
 const CONDUCTOR_URL = process.env.CONDUCTOR_URL;
 const ADMIN_KEY = process.env.CONDUCTOR_ADMIN_KEY;
@@ -41,7 +42,9 @@ function isSameOrigin(request: NextRequest): boolean {
   const fetchSite = request.headers.get('sec-fetch-site');
   if (fetchSite && fetchSite !== 'same-origin') return false;
 
-  return true;
+  // Require evidence of a browser request (Origin or Sec-Fetch-Site). This
+  // blocks curl/server-side analytics poisoning while accepting browser beacons.
+  return Boolean(origin) || fetchSite === 'same-origin';
 }
 
 export async function POST(request: NextRequest) {
@@ -66,12 +69,12 @@ export async function POST(request: NextRequest) {
     return noContent();
   }
 
-  const contentLength = Number(request.headers.get('content-length') || 0);
-  if (contentLength > 4096) return noContent();
+  const rawBody = await readBodyWithLimit(request, 4096);
+  if (!rawBody) return noContent();
 
   let parsed;
   try {
-    parsed = searchEventSchema.safeParse(JSON.parse(await request.text()));
+    parsed = searchEventSchema.safeParse(JSON.parse(new TextDecoder().decode(rawBody)));
   } catch {
     return noContent();
   }
@@ -101,6 +104,7 @@ export async function POST(request: NextRequest) {
         group_by: parsed.data.group_by,
       }),
       cache: 'no-store',
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) {
       // Status only: never log the query or request body.

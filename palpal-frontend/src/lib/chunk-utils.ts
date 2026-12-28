@@ -29,7 +29,7 @@ export function formatYouTubeTimestamp(seconds: number): string {
  * Generates a YouTube URL with timestamp
  */
 export function getYouTubeUrl(videoId: string, startTime: number): string {
-  return `https://www.youtube.com/watch?v=${videoId}&t=${formatYouTubeTimestamp(startTime)}s`;
+  return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&t=${formatYouTubeTimestamp(startTime)}s`;
 }
 
 /**
@@ -52,7 +52,7 @@ export function isRssSource(hit: SearchHit | ChunkLike): boolean {
  * Generates a Patreon URL for an episode
  */
 export function getPatreonUrl(episodeId: string): string {
-  return `https://www.patreon.com/posts/${episodeId}`;
+  return `https://www.patreon.com/posts/${encodeURIComponent(episodeId)}`;
 }
 
 /**

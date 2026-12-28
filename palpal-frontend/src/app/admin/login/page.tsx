@@ -43,7 +43,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           />
           <button type="submit">Sign in</button>
           {error && (
-            <p className="login-err">
+            <p className="login-err" role="alert" aria-live="polite">
               {error === 'rate'
                 ? 'Too many attempts. Try again in a few minutes.'
                 : 'Incorrect password'}

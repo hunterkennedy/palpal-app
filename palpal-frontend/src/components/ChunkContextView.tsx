@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Clock, ChevronUp, ChevronDown, Loader2, Play } from 'lucide-react';
-import { ConductorChunk } from '@/lib/conductor';
+import type { ConductorChunk } from '@/lib/conductor';
 import { getWatchUrl, isPatreonSource } from '@/lib/chunk-utils';
 import { trackOpen } from '@/lib/analytics';
 

@@ -9,10 +9,14 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
+from config import validate_startup_config
+from redaction import redact_text_urls
+from url_validation import InvalidSourceUrl, validate_source_url
+
 import asyncpg
 import uvicorn
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 import admin_events
 import analytics
@@ -22,6 +26,13 @@ import pipeline_settings
 import worker_status
 from db_migrations import run_migrations
 from auth import verify_admin_token, verify_worker_key
+from observability import (
+    MIGRATIONS_DIR,
+    RequestIdMiddleware,
+    collect_readiness,
+    configure_logging,
+    configure_uvicorn_logging,
+)
 from models import (
     AnalyticsFeatureEvent,
     AnalyticsOpenEvent,
@@ -60,10 +71,7 @@ from search_utils import (
     render_highlights,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-)
+configure_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -84,20 +92,18 @@ class _SearchFilter(logging.Filter):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_startup_config()
     # Attach after uvicorn has initialised its own logging
     _access_logger = logging.getLogger("uvicorn.access")
-    _access_logger.addFilter(_HealthFilter())
-    _access_logger.addFilter(_AdminLiveFilter())
-    _access_logger.addFilter(_SearchFilter())
-    # Ensure timestamps appear and formatting is consistent regardless of how uvicorn was invoked
-    from uvicorn.logging import AccessFormatter, DefaultFormatter
-    # Keep access logs useful for troubleshooting without retaining client IPs.
-    _access_fmt = "%(asctime)s %(levelprefix)s \"%(request_line)s\" %(status_code)s"
-    _default_fmt = "%(asctime)s %(levelprefix)s %(message)s"
-    for _h in _access_logger.handlers:
-        _h.setFormatter(AccessFormatter(_access_fmt))
-    for _h in logging.getLogger().handlers:
-        _h.setFormatter(DefaultFormatter(_default_fmt))
+    # Keep these filters idempotent in case lifespan runs more than once (tests).
+    for _filter_cls in (_HealthFilter, _AdminLiveFilter, _SearchFilter):
+        if not any(type(existing) is _filter_cls for existing in _access_logger.filters):
+            _access_logger.addFilter(_filter_cls())
+    # Ensure consistent formatting (JSON by default, LOG_FORMAT=text for local
+    # development) regardless of how uvicorn was invoked. Privacy filters and
+    # the client-IP-free access log fields are preserved.
+    configure_logging()
+    configure_uvicorn_logging()
 
     await db.init_pool()
     logger.info("DB pool initialised")
@@ -115,6 +121,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="palpal-conductor", lifespan=lifespan)
+app.add_middleware(RequestIdMiddleware)
 
 
 def _forwarded_client_ip(request: Request) -> str | None:
@@ -158,27 +165,53 @@ async def worker_next_job(
     are unaffected: pausing stops the pipeline, not manual/scheduled discovery.
     """
     pool = db.get_pool()
+    max_attempts = int(os.environ.get("JOB_MAX_ATTEMPTS", "3"))
 
     if x_worker_id:
         # If this worker already has a claimed job, something went wrong on its
-        # last attempt. Reset it to pending so we can hand it straight back.
+        # last attempt. Reset it to pending so we can hand it straight back,
+        # unless it has already exhausted its attempt budget.
         await pool.execute(
             """
             UPDATE jobs
-            SET status = 'pending', claimed_at = NULL, claimed_by_worker = NULL
-            WHERE status = 'claimed' AND claimed_by_worker = $1
+            SET status = 'failed', error = 'Reclaim: exceeded maximum attempts',
+                error_type = 'max_attempts'
+            WHERE status = 'claimed' AND claimed_by_worker = $1 AND attempts >= $2
             """,
-            x_worker_id,
+            x_worker_id, max_attempts,
+        )
+        await pool.execute(
+            """
+            UPDATE jobs
+            SET status = 'pending'
+            WHERE status = 'claimed' AND claimed_by_worker = $1 AND attempts < $2
+            """,
+            x_worker_id, max_attempts,
         )
     else:
-        # Fallback: time-based reclaim for workers that don't send an ID.
+        # Fallback time-based reclaim for workers that don't send an ID. Uses
+        # the same 2-hour no-progress window as the scheduled reclaim sweep so
+        # slow downloads/transcriptions are not double-run after 10 minutes.
         await pool.execute(
             """
             UPDATE jobs
-            SET status = 'pending', claimed_at = NULL, claimed_by_worker = NULL
+            SET status = 'failed', error = 'Reclaim: exceeded maximum attempts',
+                error_type = 'max_attempts'
             WHERE status = 'claimed'
-              AND claimed_at < now() - interval '10 minutes'
+              AND COALESCE(progress_at, claimed_at) < now() - interval '2 hours'
+              AND attempts >= $1
+            """,
+            max_attempts,
+        )
+        await pool.execute(
             """
+            UPDATE jobs
+            SET status = 'pending'
+            WHERE status = 'claimed'
+              AND COALESCE(progress_at, claimed_at) < now() - interval '2 hours'
+              AND attempts < $1
+            """,
+            max_attempts,
         )
 
     row = await pool.fetchrow(
@@ -232,7 +265,14 @@ async def worker_complete(
     raw_body = await request.body()
     if len(raw_body) > MAX_WORKER_COMPLETE_BYTES:
         raise HTTPException(status_code=413, detail="Worker result payload too large")
-    result_json = raw_body.decode("utf-8")
+    try:
+        result_json = raw_body.decode("utf-8")
+        result = await asyncio.to_thread(json.loads, result_json)
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(status_code=400, detail="Worker result is not valid JSON")
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=400, detail="Worker result must be a JSON object")
+
     pool = db.get_pool()
     row = await pool.fetchrow(
         """
@@ -252,16 +292,30 @@ async def worker_complete(
 
     kind = row["kind"]
     payload = row["payload"]
-    result = await asyncio.to_thread(json.loads, result_json)
 
     await _add_job_event(
         pool, job_id, f"{kind.title()} job completed", stage="completed",
     )
 
-    if kind == "discover":
-        await handle_discover_complete(job_id, payload, result)
-    else:
-        await handle_process_complete(job_id, payload, result)
+    try:
+        if kind == "discover":
+            await handle_discover_complete(job_id, payload, result)
+        else:
+            await handle_process_complete(job_id, payload, result)
+    except Exception as exc:
+        # The job was already moved to completed above; never leave a result
+        # silently lost. Mark it failed so it is visible and retryable.
+        logger.exception("Failed to apply result for job %s", job_id)
+        apply_error = f"Failed to apply worker result: {exc}"[:2000]
+        await pool.execute(
+            "UPDATE jobs SET status = 'failed', error = $1, error_type = 'apply_failed' "
+            "WHERE id = $2::uuid",
+            apply_error, job_id,
+        )
+        await _add_job_event(
+            pool, job_id, apply_error, level="error", stage="failed",
+        )
+        raise HTTPException(status_code=500, detail="Failed to apply worker result") from exc
 
     logger.info(f"Job {job_id} ({kind}) completed")
     return {"status": "accepted", "kind": kind}
@@ -276,7 +330,7 @@ async def worker_fail(
     """Record a worker failure and dispatch it to the kind-specific handler."""
     await worker_status.record_heartbeat(x_worker_id)
     pool = db.get_pool()
-    error = body.get("error", "unknown error")
+    error = redact_text_urls(str(body.get("error") or "unknown error"))[:2000]
     error_type = body.get("error_type")
     row = await pool.fetchrow(
         """
@@ -491,6 +545,12 @@ async def preview_source_url(source_id: str, body: dict):
         raise HTTPException(status_code=422, detail="A candidate URL is required")
     if site not in ("youtube", "patreon", "rss"):
         raise HTTPException(status_code=422, detail="site must be youtube, patreon, or rss")
+    try:
+        url = await validate_source_url(site, url)
+    except InvalidSourceUrl as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if site == "youtube":
+        url = _normalize_youtube_url(url)
 
     raw_filters = body.get("filters")
     filters = raw_filters if isinstance(raw_filters, dict) else None
@@ -582,8 +642,11 @@ async def admin_stream():
     queries it currently has open. A comment line every 15s keeps proxies from
     idling the connection out.
     """
+    queue = admin_events.subscribe()
+    if queue is None:
+        raise HTTPException(status_code=429, detail="Too many admin streams")
+
     async def event_generator():
-        queue = admin_events.subscribe()
         try:
             yield "retry: 3000\n\n"
             yield "event: ready\ndata: {}\n\n"
@@ -983,11 +1046,23 @@ def _iso(value):
     return value.isoformat() if value is not None else None
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_cell(value):
+    """Neutralize spreadsheet formula injection in CSV export cells."""
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        if stripped and stripped[0] in _CSV_FORMULA_PREFIXES:
+            return "'" + value
+    return value
+
+
 def _csv_response(filename: str, headers: list[str], rows: list[list]) -> Response:
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(headers)
-    writer.writerows(rows)
+    writer.writerows([[_csv_safe_cell(cell) for cell in row] for row in rows])
     return Response(
         content=buffer.getvalue(),
         media_type="text/csv; charset=utf-8",
@@ -1019,6 +1094,8 @@ def _job_payload(row: dict) -> dict:
     for key in ("claimed_at", "created_at", "finished_at", "progress_at"):
         if key in d:
             d[key] = _iso(d.get(key))
+    if isinstance(d.get("error"), str):
+        d["error"] = redact_text_urls(d["error"])
     d["progress"] = d.get("progress") or {}
     return d
 
@@ -1037,7 +1114,7 @@ async def _add_job_event(
         INSERT INTO job_events (job_id, level, stage, percent, message)
         VALUES ($1::uuid, $2, $3, $4, $5)
         """,
-        job_id, level, stage, percent, message[:2000],
+        job_id, level, stage, percent, redact_text_urls(message)[:2000],
     )
 
 
@@ -1048,8 +1125,9 @@ async def _audit(
     target_id: str | None = None,
     detail: dict | None = None,
     undo: dict | None = None,
+    pool=None,
 ) -> int:
-    pool = db.get_pool()
+    pool = pool or db.get_pool()
     row = await pool.fetchrow(
         """
         INSERT INTO admin_audit (action, target_type, target_id, detail, undo)
@@ -1059,6 +1137,32 @@ async def _audit(
         action, target_type, target_id, detail or {}, undo,
     )
     return row["id"]
+
+
+@asynccontextmanager
+async def _transaction(pool):
+    """Run a group of statements atomically on a single pooled connection."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            yield conn
+
+
+async def _delete_transcripts_for_episodes(episode_ids: list[str]) -> None:
+    """Best-effort B2 blob cleanup (used when cascades delete episode rows)."""
+    if not episode_ids:
+        return
+    sem = asyncio.Semaphore(8)
+
+    async def _one(episode_id: str):
+        async with sem:
+            try:
+                await b2_delete_transcript(episode_id)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to delete B2 transcript for episode %s: %s", episode_id, exc
+                )
+
+    await asyncio.gather(*(_one(episode_id) for episode_id in episode_ids))
 
 
 async def _record_progress_event(
@@ -1079,7 +1183,7 @@ async def _record_progress_event(
             message = EXCLUDED.message,
             created_at = now()
         """,
-        job_id, stage, percent, message[:2000],
+        job_id, stage, percent, redact_text_urls(message)[:2000],
     )
 
 
@@ -1174,6 +1278,12 @@ async def admin_overview():
             """
         )
 
+    async def _failed_24h():
+        return await pool.fetchval(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'failed' "
+            "AND COALESCE(finished_at, created_at) > now() - interval '24 hours'"
+        )
+
     async def _throughput():
         return await pool.fetchrow(
             """
@@ -1226,6 +1336,7 @@ async def admin_overview():
         blurb,
         throughput,
         throughput_sites,
+        failed_24h,
     ) = await asyncio.gather(
         pipeline_settings.get_all(),
         _by_podcast(),
@@ -1237,6 +1348,7 @@ async def admin_overview():
         worker_status.get_worker_status(),
         _throughput(),
         _throughput_by_site(),
+        _failed_24h(),
     )
 
     job_count_map = {f"{r['kind']}_{r['status']}": r["n"] for r in job_counts}
@@ -1257,10 +1369,7 @@ async def admin_overview():
             "active_total": sum(job_count_map.values()),
             "active": [_job_payload(r) for r in active_jobs],
             "recent_failures": [_job_payload(r) for r in recent_failures],
-            "failed_24h": await pool.fetchval(
-                "SELECT COUNT(*) FROM jobs WHERE status = 'failed' "
-                "AND COALESCE(finished_at, created_at) > now() - interval '24 hours'"
-            ),
+            "failed_24h": failed_24h,
         },
         "throughput": {
             "completed_24h": throughput["completed_24h"],
@@ -1505,7 +1614,7 @@ async def admin_export_jobs(
         [
             [
                 r["kind"], r["status"], r["episode_title"] or r["source_name"] or "",
-                r["error_type"], r["error"], r["attempts"], r["priority"],
+                r["error_type"], redact_text_urls(r["error"]), r["attempts"], r["priority"],
                 r["claimed_by_worker"], _iso(r["created_at"]),
                 _iso(r["claimed_at"]), _iso(r["finished_at"]),
             ]
@@ -1576,6 +1685,8 @@ async def admin_job_detail(job_id: str):
         job_id,
     )
     payload = _job_payload(row)
+    if isinstance(payload.get("error"), str):
+        payload["error"] = redact_text_urls(payload["error"])
     payload["payload"] = _redact_job_urls(payload.get("payload"))
     if payload.get("dry_run_result") is not None:
         payload["dry_run_result"] = _redact_job_urls(payload["dry_run_result"])
@@ -1586,7 +1697,7 @@ async def admin_job_detail(job_id: str):
             "level": e["level"],
             "stage": e["stage"],
             "percent": float(e["percent"]) if e["percent"] is not None else None,
-            "message": e["message"],
+            "message": redact_text_urls(e["message"]),
         }
         for e in event_rows
     ]
@@ -1702,7 +1813,7 @@ async def admin_retry_job(job_id: str):
             UPDATE jobs
             SET status = 'pending', error = NULL, error_type = NULL,
                 claimed_at = NULL, claimed_by_worker = NULL,
-                progress = '{}'::jsonb, progress_at = NULL
+                progress = '{}'::jsonb, progress_at = NULL, attempts = 0
             WHERE id = $1::uuid
             """,
             job_id,
@@ -1717,7 +1828,8 @@ async def admin_retry_job(job_id: str):
         await pool.execute(
             """
             UPDATE episodes
-            SET status = 'downloading', error_message = NULL
+            SET status = 'downloading', error_message = NULL,
+                failure_streak = 0, next_attempt_at = NULL
             WHERE id = $1::uuid AND blacklisted = FALSE
             """,
             row["episode_id"],
@@ -1773,30 +1885,32 @@ async def update_episode_metadata(episode_id: str, body: dict):
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="duration_seconds must be a number")
 
-    await pool.execute(
-        """
-        UPDATE episodes
-        SET title = $1, publication_date = $2, duration_seconds = $3
-        WHERE id = $4::uuid
-        """,
-        title, publication_date or None, duration, episode_id,
-    )
-    await pool.execute(
-        """
-        UPDATE transcript_chunks
-        SET episode_title = $1, publication_date = $2
-        WHERE episode_id = $3::uuid
-        """,
-        title, publication_date or None, episode_id,
-    )
-    audit_id = await _audit(
-        "episode.update", target_type="episode", target_id=episode_id,
-        detail={
-            "title": title,
-            "publication_date": str(publication_date or ""),
-            "duration_seconds": duration,
-        },
-    )
+    async with _transaction(pool) as conn:
+        await conn.execute(
+            """
+            UPDATE episodes
+            SET title = $1, publication_date = $2, duration_seconds = $3
+            WHERE id = $4::uuid
+            """,
+            title, publication_date or None, duration, episode_id,
+        )
+        await conn.execute(
+            """
+            UPDATE transcript_chunks
+            SET episode_title = $1, publication_date = $2
+            WHERE episode_id = $3::uuid
+            """,
+            title, publication_date or None, episode_id,
+        )
+        audit_id = await _audit(
+            "episode.update", target_type="episode", target_id=episode_id,
+            detail={
+                "title": title,
+                "publication_date": str(publication_date or ""),
+                "duration_seconds": duration,
+            },
+            pool=conn,
+        )
     return {"status": "updated", "audit_id": audit_id}
 
 
@@ -1840,23 +1954,6 @@ async def merge_duplicate_episode(episode_id: str, body: dict):
             detail="Both episodes already have transcripts; delete the unwanted copy manually",
         )
 
-    await pool.execute(
-        """
-        UPDATE episodes
-        SET publication_date = COALESCE(publication_date, $1),
-            duration_seconds = COALESCE(duration_seconds, $2),
-            title = CASE WHEN title = '' THEN $3 ELSE title END
-        WHERE id = $4::uuid
-        """,
-        duplicate["publication_date"], duplicate["duration_seconds"],
-        duplicate["title"], episode_id,
-    )
-    if duplicate_chunks:
-        await pool.execute(
-            "UPDATE transcript_chunks SET episode_id = $1::uuid WHERE episode_id = $2::uuid",
-            episode_id, duplicate_id,
-        )
-
     await cancel_process_job(duplicate_id, "Cancelled: duplicate merged")
     if duplicate_chunks:
         # Preserve the raw transcript under the target id so a future re-chunk
@@ -1868,11 +1965,30 @@ async def merge_duplicate_episode(episode_id: str, body: dict):
             await b2_delete_transcript(duplicate_id)
         except Exception as exc:
             logger.warning("Merge: transcript copy from %s to %s failed: %s", duplicate_id, episode_id, exc)
-    await pool.execute("DELETE FROM episodes WHERE id = $1::uuid", duplicate_id)
-    audit_id = await _audit(
-        "episode.merge", target_type="episode", target_id=episode_id,
-        detail={"duplicate_id": duplicate_id, "moved_chunks": bool(duplicate_chunks)},
-    )
+
+    async with _transaction(pool) as conn:
+        await conn.execute(
+            """
+            UPDATE episodes
+            SET publication_date = COALESCE(publication_date, $1),
+                duration_seconds = COALESCE(duration_seconds, $2),
+                title = CASE WHEN title = '' THEN $3 ELSE title END
+            WHERE id = $4::uuid
+            """,
+            duplicate["publication_date"], duplicate["duration_seconds"],
+            duplicate["title"], episode_id,
+        )
+        if duplicate_chunks:
+            await conn.execute(
+                "UPDATE transcript_chunks SET episode_id = $1::uuid WHERE episode_id = $2::uuid",
+                episode_id, duplicate_id,
+            )
+        await conn.execute("DELETE FROM episodes WHERE id = $1::uuid", duplicate_id)
+        audit_id = await _audit(
+            "episode.merge", target_type="episode", target_id=episode_id,
+            detail={"duplicate_id": duplicate_id, "moved_chunks": bool(duplicate_chunks)},
+            pool=conn,
+        )
     return {"status": "merged", "audit_id": audit_id}
 
 
@@ -1898,15 +2014,18 @@ async def retry_episode(episode_id: str):
             detail="Episode has no title — the source lists it as private/unfetchable, so it can never download. Delete or blacklist it instead.",
         )
     await cancel_process_job(episode_id, "Cancelled by admin retry")
-    await pool.execute(
-        "UPDATE episodes SET status='discovered', error_message=NULL WHERE id=$1::uuid",
-        episode_id,
-    )
+    async with _transaction(pool) as conn:
+        await conn.execute(
+            "UPDATE episodes SET status='discovered', error_message=NULL, "
+            "failure_streak=0, next_attempt_at=NULL WHERE id=$1::uuid",
+            episode_id,
+        )
+        audit_id = await _audit(
+            "episode.retry", target_type="episode", target_id=episode_id,
+            detail={"title": row["title"], "previous_status": row["status"]},
+            pool=conn,
+        )
     await queue_episodes_for_processing([episode_id])
-    audit_id = await _audit(
-        "episode.retry", target_type="episode", target_id=episode_id,
-        detail={"title": row["title"], "previous_status": row["status"]},
-    )
     return {"status": "queued", "episode_id": episode_id, "audit_id": audit_id}
 
 
@@ -1919,13 +2038,15 @@ async def delete_episode(episode_id: str):
     )
     if not row:
         raise HTTPException(status_code=404, detail="Episode not found")
-    await _audit(
-        "episode.delete", target_type="episode", target_id=episode_id,
-        detail={"title": row["title"], "status": row["status"], "undoable": False},
-    )
     await cancel_process_job(episode_id, "Cancelled by admin delete")
     await b2_delete_transcript(episode_id)
-    await pool.execute("DELETE FROM episodes WHERE id = $1::uuid", episode_id)
+    async with _transaction(pool) as conn:
+        await conn.execute("DELETE FROM episodes WHERE id = $1::uuid", episode_id)
+        await _audit(
+            "episode.delete", target_type="episode", target_id=episode_id,
+            detail={"title": row["title"], "status": row["status"], "undoable": False},
+            pool=conn,
+        )
     return {"status": "deleted", "episode_id": episode_id}
 
 
@@ -2032,15 +2153,19 @@ async def retranscribe_episode(episode_id: str):
         )
     await cancel_process_job(episode_id, "Cancelled by retranscribe")
 
-    await pool.execute(
-        "UPDATE episodes SET status='discovered', error_message=NULL WHERE id=$1::uuid", episode_id
-    )
-    await pool.execute("DELETE FROM transcript_chunks WHERE episode_id = $1::uuid", episode_id)
+    async with _transaction(pool) as conn:
+        await conn.execute(
+            "UPDATE episodes SET status='discovered', error_message=NULL, "
+            "failure_streak=0, next_attempt_at=NULL WHERE id=$1::uuid",
+            episode_id,
+        )
+        await conn.execute("DELETE FROM transcript_chunks WHERE episode_id = $1::uuid", episode_id)
+        audit_id = await _audit(
+            "episode.retranscribe", target_type="episode", target_id=episode_id,
+            detail={"title": row["title"]},
+            pool=conn,
+        )
     await queue_episodes_for_processing([episode_id])
-    audit_id = await _audit(
-        "episode.retranscribe", target_type="episode", target_id=episode_id,
-        detail={"title": row["title"]},
-    )
     return {"status": "retranscribing", "episode_id": episode_id, "audit_id": audit_id}
 
 
@@ -2194,21 +2319,18 @@ async def bulk_episode_action(body: BulkActionRequest):
     action = body.action
     found_ids = [i for i in valid_ids if i in by_id]
 
-    if action in ("blacklist", "delete"):
+    if action == "blacklist":
         if found_ids:
-            reason = "Cancelled by admin blacklist" if action == "blacklist" else "Cancelled by admin delete"
-            await pool.execute(
-                """
-                UPDATE jobs SET status = 'failed', error = $2
-                WHERE kind = 'process' AND status IN ('pending', 'claimed')
-                  AND episode_id = ANY($1::uuid[])
-                """,
-                found_ids, reason,
-            )
-
-        if action == "blacklist":
-            if found_ids:
-                await pool.execute(
+            async with _transaction(pool) as conn:
+                await conn.execute(
+                    """
+                    UPDATE jobs SET status = 'failed', error = $2
+                    WHERE kind = 'process' AND status IN ('pending', 'claimed')
+                      AND episode_id = ANY($1::uuid[])
+                    """,
+                    found_ids, "Cancelled by admin blacklist",
+                )
+                await conn.execute(
                     """
                     UPDATE episodes
                     SET blacklisted = TRUE,
@@ -2217,35 +2339,67 @@ async def bulk_episode_action(body: BulkActionRequest):
                     """,
                     found_ids,
                 )
-            results.extend({"id": i, "ok": True} for i in found_ids)
+                audit_id = await _audit(
+                    "episodes.bulk.blacklist", target_type="episode-set",
+                    detail={"action": action, "total": len(ids), "ok": len(found_ids)},
+                    pool=conn,
+                )
         else:
-            sem = asyncio.Semaphore(8)
-            ok_to_delete: list[str] = []
+            audit_id = await _audit(
+                "episodes.bulk.blacklist", target_type="episode-set",
+                detail={"action": action, "total": len(ids), "ok": 0},
+            )
+        results.extend({"id": i, "ok": True} for i in found_ids)
+        return {
+            "queued": sum(1 for r in results if r["ok"]),
+            "total": len(ids),
+            "results": results,
+            "audit_id": audit_id,
+        }
 
-            async def _delete_blob(episode_id: str):
-                async with sem:
-                    try:
-                        await b2_delete_transcript(episode_id)
-                        return episode_id, None
-                    except Exception as exc:
-                        return episode_id, str(exc)
+    if action == "delete":
+        if found_ids:
+            await pool.execute(
+                """
+                UPDATE jobs SET status = 'failed', error = $2
+                WHERE kind = 'process' AND status IN ('pending', 'claimed')
+                  AND episode_id = ANY($1::uuid[])
+                """,
+                found_ids, "Cancelled by admin delete",
+            )
+        sem = asyncio.Semaphore(8)
+        ok_to_delete: list[str] = []
 
-            delete_results = await asyncio.gather(*(_delete_blob(i) for i in found_ids))
-            for episode_id, error in delete_results:
-                if error:
-                    results.append({"id": episode_id, "ok": False, "detail": f"transcript delete failed: {error}"})
-                else:
-                    ok_to_delete.append(episode_id)
-            if ok_to_delete:
-                await pool.execute(
+        async def _delete_blob(episode_id: str):
+            async with sem:
+                try:
+                    await b2_delete_transcript(episode_id)
+                    return episode_id, None
+                except Exception as exc:
+                    return episode_id, str(exc)
+
+        delete_results = await asyncio.gather(*(_delete_blob(i) for i in found_ids))
+        for episode_id, error in delete_results:
+            if error:
+                results.append({"id": episode_id, "ok": False, "detail": f"transcript delete failed: {error}"})
+            else:
+                ok_to_delete.append(episode_id)
+        if ok_to_delete:
+            async with _transaction(pool) as conn:
+                await conn.execute(
                     "DELETE FROM episodes WHERE id = ANY($1::uuid[])", ok_to_delete
                 )
-            results.extend({"id": i, "ok": True} for i in ok_to_delete)
-
-        audit_id = await _audit(
-            f"episodes.bulk.{action}", target_type="episode-set",
-            detail={"action": action, "total": len(ids), "ok": sum(1 for r in results if r["ok"])},
-        )
+                audit_id = await _audit(
+                    "episodes.bulk.delete", target_type="episode-set",
+                    detail={"action": action, "total": len(ids), "ok": len(ok_to_delete)},
+                    pool=conn,
+                )
+        else:
+            audit_id = await _audit(
+                "episodes.bulk.delete", target_type="episode-set",
+                detail={"action": action, "total": len(ids), "ok": 0},
+            )
+        results.extend({"id": i, "ok": True} for i in ok_to_delete)
         return {
             "queued": sum(1 for r in results if r["ok"]),
             "total": len(ids),
@@ -2255,22 +2409,31 @@ async def bulk_episode_action(body: BulkActionRequest):
 
     if action == "unblacklist":
         if found_ids:
-            await pool.execute(
-                """
-                UPDATE episodes
-                SET blacklisted   = FALSE,
-                    status        = CASE WHEN status = 'blacklisted' THEN 'discovered' ELSE status END,
-                    error_message = CASE WHEN status = 'blacklisted' THEN NULL ELSE error_message END
-                WHERE id = ANY($1::uuid[])
-                """,
-                found_ids,
-            )
+            async with _transaction(pool) as conn:
+                await conn.execute(
+                    """
+                    UPDATE episodes
+                    SET blacklisted   = FALSE,
+                        status        = CASE WHEN status = 'blacklisted' THEN 'discovered' ELSE status END,
+                        error_message = CASE WHEN status = 'blacklisted' THEN NULL ELSE error_message END,
+                        failure_streak = 0,
+                        next_attempt_at = NULL
+                    WHERE id = ANY($1::uuid[])
+                    """,
+                    found_ids,
+                )
+                audit_id = await _audit(
+                    "episodes.bulk.unblacklist", target_type="episode-set",
+                    detail={"total": len(ids), "ok": len(found_ids)},
+                    pool=conn,
+                )
             wakeup_worker()
+        else:
+            audit_id = await _audit(
+                "episodes.bulk.unblacklist", target_type="episode-set",
+                detail={"total": len(ids), "ok": 0},
+            )
         results.extend({"id": i, "ok": True} for i in found_ids)
-        audit_id = await _audit(
-            "episodes.bulk.unblacklist", target_type="episode-set",
-            detail={"total": len(ids), "ok": sum(1 for r in results if r["ok"])},
-        )
         return {
             "queued": sum(1 for r in results if r["ok"]),
             "total": len(ids),
@@ -2299,9 +2462,9 @@ async def bulk_episode_action(body: BulkActionRequest):
             continue
         eligible.append(episode_id)
 
-    if eligible:
-        if action in ("retry", "retranscribe"):
-            await pool.execute(
+    if eligible and action in ("retry", "retranscribe"):
+        async with _transaction(pool) as conn:
+            await conn.execute(
                 """
                 UPDATE jobs SET status = 'failed', error = $2
                 WHERE kind = 'process' AND status IN ('pending', 'claimed')
@@ -2310,22 +2473,36 @@ async def bulk_episode_action(body: BulkActionRequest):
                 eligible,
                 "Cancelled by admin retry" if action == "retry" else "Cancelled by retranscribe",
             )
-            await pool.execute(
-                "UPDATE episodes SET status = 'discovered', error_message = NULL WHERE id = ANY($1::uuid[])",
+            await conn.execute(
+                "UPDATE episodes SET status = 'discovered', error_message = NULL, "
+                "failure_streak = 0, next_attempt_at = NULL WHERE id = ANY($1::uuid[])",
                 eligible,
             )
-        if action == "retranscribe":
-            await pool.execute(
-                "DELETE FROM transcript_chunks WHERE episode_id = ANY($1::uuid[])",
-                eligible,
+            if action == "retranscribe":
+                await conn.execute(
+                    "DELETE FROM transcript_chunks WHERE episode_id = ANY($1::uuid[])",
+                    eligible,
+                )
+            audit_id = await _audit(
+                f"episodes.bulk.{action}", target_type="episode-set",
+                detail={"action": action, "total": len(ids), "ok": len(eligible)},
+                pool=conn,
             )
         await queue_episodes_for_processing(eligible)
         results.extend({"id": i, "ok": True} for i in eligible)
-
-    audit_id = await _audit(
-        f"episodes.bulk.{action}", target_type="episode-set",
-        detail={"action": action, "total": len(ids), "ok": len(eligible)},
-    )
+    elif eligible:
+        # 'process': nothing to reset before queueing.
+        audit_id = await _audit(
+            f"episodes.bulk.{action}", target_type="episode-set",
+            detail={"action": action, "total": len(ids), "ok": len(eligible)},
+        )
+        await queue_episodes_for_processing(eligible)
+        results.extend({"id": i, "ok": True} for i in eligible)
+    else:
+        audit_id = await _audit(
+            f"episodes.bulk.{action}", target_type="episode-set",
+            detail={"action": action, "total": len(ids), "ok": len(eligible)},
+        )
     return {
         "queued": len(eligible),
         "total": len(ids),
@@ -2525,7 +2702,8 @@ async def admin_export_episodes(
             [
                 r["title"], r["podcast_name"], r["source_name"], r["site"], r["status"],
                 r["publication_date"], r["duration_seconds"], r["blacklisted"],
-                r["error_message"], r["video_id"], _iso(r["created_at"]), _iso(r["updated_at"]),
+                redact_text_urls(r["error_message"]), r["video_id"],
+                _iso(r["created_at"]), _iso(r["updated_at"]),
             ]
             for r in rows
         ],
@@ -2788,14 +2966,25 @@ async def admin_delete_podcast(podcast_id: str):
     any live discover/process jobs underneath it first — see
     cancel_jobs_for_podcast for why a bare cascade delete isn't enough."""
     pool = db.get_pool()
-    await cancel_jobs_for_podcast(podcast_id, "Cancelled: podcast deleted")
-    await _audit(
-        "podcast.delete", target_type="podcast", target_id=podcast_id,
-        detail={"undoable": False},
+    episode_rows = await pool.fetch(
+        """
+        SELECT e.id::text AS id
+        FROM episodes e JOIN sources s ON s.id = e.source_id
+        WHERE s.podcast_id = $1
+        """,
+        podcast_id,
     )
-    result = await pool.execute("DELETE FROM podcasts WHERE id = $1", podcast_id)
-    if result == "DELETE 0":
-        raise HTTPException(status_code=404, detail="Podcast not found")
+    await cancel_jobs_for_podcast(podcast_id, "Cancelled: podcast deleted")
+    async with _transaction(pool) as conn:
+        result = await conn.execute("DELETE FROM podcasts WHERE id = $1", podcast_id)
+        if result == "DELETE 0":
+            raise HTTPException(status_code=404, detail="Podcast not found")
+        await _audit(
+            "podcast.delete", target_type="podcast", target_id=podcast_id,
+            detail={"undoable": False},
+            pool=conn,
+        )
+    await _delete_transcripts_for_episodes([r["id"] for r in episode_rows])
     caches.bust_podcasts_cache()
     return {"status": "deleted"}
 
@@ -2819,8 +3008,13 @@ async def create_source(podcast_id: str, body: dict):
     """Add a source to a podcast."""
     pool = db.get_pool()
     filters = body.get("filters", {})
-    site = body.get("site", "youtube")
-    url = _normalize_youtube_url(body.get("url", "")) if site == "youtube" else body.get("url", "")
+    site = str(body.get("site") or "youtube").strip()
+    try:
+        url = await validate_source_url(site, str(body.get("url") or ""))
+    except InvalidSourceUrl as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if site == "youtube":
+        url = _normalize_youtube_url(url)
     enabled = bool(body.get("enabled", True))
     row = await pool.fetchrow(
         "INSERT INTO sources (podcast_id, name, site, url, enabled, filters) VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING id::text",
@@ -2840,8 +3034,13 @@ async def update_source(source_id: str, body: dict):
     """Update a source."""
     pool = db.get_pool()
     filters = body.get("filters", {})
-    site = body.get("site", "youtube")
-    url = _normalize_youtube_url(body.get("url", "")) if site == "youtube" else body.get("url", "")
+    site = str(body.get("site") or "youtube").strip()
+    try:
+        url = await validate_source_url(site, str(body.get("url") or ""))
+    except InvalidSourceUrl as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if site == "youtube":
+        url = _normalize_youtube_url(url)
     enabled = bool(body.get("enabled", True))
     row = await pool.fetchrow(
         "UPDATE sources SET name=$1, site=$2, url=$3, enabled=$4, filters=$5::jsonb WHERE id=$6::uuid RETURNING podcast_id",
@@ -2863,14 +3062,20 @@ async def admin_delete_source(source_id: str):
     job for it and process jobs for its episodes first — see
     cancel_jobs_for_source for why a bare cascade delete isn't enough."""
     pool = db.get_pool()
-    await cancel_jobs_for_source(source_id, "Cancelled: source deleted")
-    await _audit(
-        "source.delete", target_type="source", target_id=source_id,
-        detail={"undoable": False},
+    episode_rows = await pool.fetch(
+        "SELECT id::text AS id FROM episodes WHERE source_id = $1::uuid", source_id
     )
-    result = await pool.execute("DELETE FROM sources WHERE id = $1::uuid", source_id)
-    if result == "DELETE 0":
-        raise HTTPException(status_code=404, detail="Source not found")
+    await cancel_jobs_for_source(source_id, "Cancelled: source deleted")
+    async with _transaction(pool) as conn:
+        result = await conn.execute("DELETE FROM sources WHERE id = $1::uuid", source_id)
+        if result == "DELETE 0":
+            raise HTTPException(status_code=404, detail="Source not found")
+        await _audit(
+            "source.delete", target_type="source", target_id=source_id,
+            detail={"undoable": False},
+            pool=conn,
+        )
+    await _delete_transcripts_for_episodes([r["id"] for r in episode_rows])
     caches.bust_podcasts_cache()
     return {"status": "deleted"}
 
@@ -3475,6 +3680,25 @@ async def health():
     except Exception:
         raise HTTPException(status_code=503, detail="db unavailable")
     return {"status": "ok"}
+
+
+@app.get("/health/live", tags=["meta"])
+async def health_live():
+    """Process liveness only — deliberately does not touch the database."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["meta"])
+async def health_ready():
+    """Readiness: DB connectivity and migrations gate readiness; scheduler and
+    blurb worker state are reported as non-fatal operational context."""
+    ready, report = await collect_readiness(
+        db.get_pool,
+        get_scheduler_status,
+        worker_status.get_worker_status,
+        migrations_dir=MIGRATIONS_DIR,
+    )
+    return JSONResponse(status_code=200 if ready else 503, content=report)
 
 
 # --------------------------------------------------------------------------- #

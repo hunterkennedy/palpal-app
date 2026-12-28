@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SignJWT } from 'jose';
 import { createAdminToken, verifyAdminToken, ADMIN_SESSION_SECONDS } from './auth';
 import { buildCorsHeaders } from './cors';
-import { buildAdminUpstreamPath, isAllowedWorkerPath } from './proxyPath';
+import { buildAdminUpstreamPath } from './proxyPath';
 import { readBodyWithLimit } from './body';
 import { safeCompare } from './safeCompare';
 import { getClientIpFromHeaders, searchSchema } from './validation';
+import { validateRuntimeConfig } from './config';
+import { hashAdminPassword, isValidAdminPasswordHash, verifyAdminPassword } from './adminPassword';
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -44,6 +46,60 @@ describe('trusted client IP extraction', () => {
 
   it('returns anonymous when no IP headers are present', () => {
     expect(getClientIpFromHeaders(headersOf({}))).toBe('anonymous');
+  });
+
+  it('does not trust fallback headers in production unless configured', () => {
+    const env = process.env as Record<string, string | undefined>;
+    env.NODE_ENV = 'production';
+    delete env.TRUSTED_PROXY_HEADER;
+    expect(getClientIpFromHeaders(headersOf({
+      'x-real-ip': '192.0.2.55',
+      'x-forwarded-for': '1.2.3.4, 198.51.100.7',
+    }))).toBe('anonymous');
+    expect(getClientIpFromHeaders(headersOf({ 'cf-connecting-ip': '203.0.113.9' }))).toBe('203.0.113.9');
+
+    env.TRUSTED_PROXY_HEADER = 'x-real-ip';
+    expect(getClientIpFromHeaders(headersOf({
+      'cf-connecting-ip': '203.0.113.9',
+      'x-real-ip': '192.0.2.55',
+    }))).toBe('192.0.2.55');
+
+    env.TRUSTED_PROXY_HEADER = 'none';
+    expect(getClientIpFromHeaders(headersOf({ 'cf-connecting-ip': '203.0.113.9' }))).toBe('anonymous');
+  });
+});
+
+describe('startup secret validation', () => {
+  const valid = {
+    CONDUCTOR_URL: 'http://conductor:8000',
+    CONDUCTOR_ADMIN_KEY: 'a'.repeat(32),
+    ADMIN_PASSWORD_HASH: hashAdminPassword('a-strong-password'),
+    JWT_SECRET: 'j'.repeat(48),
+  };
+
+  it('accepts strong hashed configuration without worker/admin plaintext', () => {
+    expect(validateRuntimeConfig(valid)).toEqual([]);
+    expect('BLURB_API_KEY' in valid).toBe(false);
+  });
+
+  it('still accepts the deprecated plaintext ADMIN_PASSWORD fallback', () => {
+    const plain: Record<string, string | undefined> = { ...valid, ADMIN_PASSWORD: 'a-strong-password' };
+    delete plain.ADMIN_PASSWORD_HASH;
+    expect(validateRuntimeConfig(plain)).toEqual([]);
+  });
+
+  it('rejects placeholders, short secrets, bad hashes, and missing credentials', () => {
+    expect(validateRuntimeConfig({ ...valid, JWT_SECRET: 'changeme-min-32-char-random-secret-here' }).length).toBe(1);
+    expect(validateRuntimeConfig({ ...valid, JWT_SECRET: 'short' }).length).toBe(1);
+    expect(validateRuntimeConfig({ ...valid, CONDUCTOR_ADMIN_KEY: undefined }).length).toBe(1);
+    expect(validateRuntimeConfig({ ...valid, ADMIN_PASSWORD_HASH: 'not-a-hash' }).length).toBe(1);
+    expect(validateRuntimeConfig({ ...valid, ADMIN_PASSWORD_HASH: 'replace-with-scrypt-hash' }).length).toBe(1);
+    expect(validateRuntimeConfig({
+      ...valid, ADMIN_PASSWORD_HASH: undefined, ADMIN_PASSWORD: 'changeme-admin-password',
+    }).length).toBe(1);
+    expect(validateRuntimeConfig({
+      ...valid, ADMIN_PASSWORD_HASH: undefined, ADMIN_PASSWORD: undefined,
+    }).length).toBe(1);
   });
 });
 
@@ -91,6 +147,7 @@ describe('CORS policy', () => {
 
 describe('admin auth tokens', () => {
   it('creates and verifies a bound 12-hour token', async () => {
+    delete process.env.ADMIN_PASSWORD_HASH;
     process.env.JWT_SECRET = 'a-long-test-secret-that-is-at-least-32-chars';
     process.env.ADMIN_PASSWORD = 'correct horse battery staple';
 
@@ -108,6 +165,7 @@ describe('admin auth tokens', () => {
   });
 
   it('invalidates tokens when the admin password changes', async () => {
+    delete process.env.ADMIN_PASSWORD_HASH;
     process.env.JWT_SECRET = 'a-long-test-secret-that-is-at-least-32-chars';
     process.env.ADMIN_PASSWORD = 'old-password';
     const token = await createAdminToken();
@@ -118,6 +176,7 @@ describe('admin auth tokens', () => {
   });
 
   it('rejects tokens with wrong issuer, audience, role, or forged signature', async () => {
+    delete process.env.ADMIN_PASSWORD_HASH;
     process.env.JWT_SECRET = 'a-long-test-secret-that-is-at-least-32-chars';
     process.env.ADMIN_PASSWORD = 'secret-password';
     const token = await createAdminToken();
@@ -147,6 +206,7 @@ describe('admin auth tokens', () => {
   });
 
   it('rejects expired tokens', async () => {
+    delete process.env.ADMIN_PASSWORD_HASH;
     process.env.JWT_SECRET = 'a-long-test-secret-that-is-at-least-32-chars';
     process.env.ADMIN_PASSWORD = 'secret-password';
     const live = await createAdminToken();
@@ -178,23 +238,38 @@ describe('proxy path lockdown', () => {
     expect(buildAdminUpstreamPath(['jobs', 'abc-123'])).toBe('jobs/abc-123');
     expect(buildAdminUpstreamPath(['podcasts', 'a b?c'])).toBe('podcasts/a%20b%3Fc');
   });
+});
 
-  it('allows only exact worker endpoints', () => {
-    const uuid = '00000000-0000-0000-0000-000000000001';
-    expect(isAllowedWorkerPath('jobs/next')).toBe(true);
-    expect(isAllowedWorkerPath(`jobs/${uuid}/complete`)).toBe(true);
-    expect(isAllowedWorkerPath(`jobs/${uuid}/fail`)).toBe(true);
-    expect(isAllowedWorkerPath(`jobs/${uuid}/progress`)).toBe(true);
-    expect(isAllowedWorkerPath('heartbeat')).toBe(true);
+describe('admin password hashing', () => {
+  it('verifies a generated scrypt hash and rejects wrong passwords', () => {
+    const hash = hashAdminPassword('correct horse battery staple');
+    expect(isValidAdminPasswordHash(hash)).toBe(true);
+    expect(verifyAdminPassword('correct horse battery staple', { hash })).toBe(true);
+    expect(verifyAdminPassword('wrong password', { hash })).toBe(false);
+    expect(verifyAdminPassword('', { hash })).toBe(false);
+    expect(verifyAdminPassword('anything', { hash: 'scrypt:bad:hash' })).toBe(false);
+    expect(verifyAdminPassword('anything', { hash: 'scrypt$16384$8$1$bad$bad' })).toBe(false);
+  });
 
-    expect(isAllowedWorkerPath('../admin/overview')).toBe(false);
-    expect(isAllowedWorkerPath('jobs/not-a-uuid/complete')).toBe(false);
-    expect(isAllowedWorkerPath('jobs')).toBe(false);
-    expect(isAllowedWorkerPath('heartbeat/extra')).toBe(false);
+  it('supports the plaintext fallback without throwing', () => {
+    expect(verifyAdminPassword('secret', { plain: 'secret' })).toBe(true);
+    expect(verifyAdminPassword('nope', { plain: 'secret' })).toBe(false);
+    expect(verifyAdminPassword('secret', {})).toBe(false);
+  });
+
+  it('binds tokens to the password hash and invalidates on hash rotation', async () => {
+    process.env.JWT_SECRET = 'a-long-test-secret-that-is-at-least-32-chars';
+    process.env.ADMIN_PASSWORD_HASH = hashAdminPassword('first-password');
+    delete process.env.ADMIN_PASSWORD;
+    const token = await createAdminToken();
+    expect(await verifyAdminToken(token)).toBe(true);
+
+    process.env.ADMIN_PASSWORD_HASH = hashAdminPassword('second-password');
+    expect(await verifyAdminToken(token)).toBe(false);
   });
 });
 
-describe('worker helpers', () => {
+describe('secret/body helpers', () => {
   it('compares secrets without throwing on length mismatch', () => {
     expect(safeCompare('same-secret', 'same-secret')).toBe(true);
     expect(safeCompare('same-secret', 'other-secret')).toBe(false);

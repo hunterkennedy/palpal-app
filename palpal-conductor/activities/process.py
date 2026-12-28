@@ -193,6 +193,7 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
                 episode_id,
             )
 
+            insert_rows = []
             for chunk_index, chunk_words in enumerate(chunks):
                 text = " ".join(w["word"].strip() for w in chunk_words)
                 start_time = float(chunk_words[0]["start"])
@@ -201,8 +202,17 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
                 start_formatted = format_timestamp(start_time)
                 start_minutes = start_time / 60
                 word_count = len(chunk_words)
+                insert_rows.append((
+                    episode_id, chunk_index,
+                    text, word_count,
+                    start_time, end_time, duration,
+                    start_formatted, start_minutes,
+                    podcast_id, podcast_name, source_name, site,
+                    episode_title, video_id, publication_date,
+                ))
 
-                await conn.execute(
+            if insert_rows:
+                await conn.executemany(
                     """
                     INSERT INTO transcript_chunks (
                         episode_id, chunk_index,
@@ -220,12 +230,7 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
                         $14, $15, $16::date
                     )
                     """,
-                    episode_id, chunk_index,
-                    text, word_count,
-                    start_time, end_time, duration,
-                    start_formatted, start_minutes,
-                    podcast_id, podcast_name, source_name, site,
-                    episode_title, video_id, publication_date,
+                    insert_rows,
                 )
 
             new_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)

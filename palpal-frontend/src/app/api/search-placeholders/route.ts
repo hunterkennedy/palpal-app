@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkRateLimit, getClientIp } from '@/lib/validation';
 
 function getConductorUrl(): string {
   const url = process.env.CONDUCTOR_URL;
@@ -8,9 +9,16 @@ function getConductorUrl(): string {
 
 export async function GET(request: NextRequest) {
   const fresh = request.nextUrl.searchParams.get('fresh') === '1';
+  if (fresh && !checkRateLimit(`placeholders:fresh:${getClientIp(request)}`, 10, 60_000)) {
+    return NextResponse.json(
+      { error: 'Too many requests' },
+      { status: 429, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
   try {
     const res = await fetch(`${getConductorUrl()}/search-placeholders`, {
       ...(fresh ? { cache: 'no-store' as const } : { next: { revalidate: 86400 } }), // 24h upstream cache
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) throw new Error();
     return NextResponse.json(await res.json(), {

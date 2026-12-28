@@ -90,10 +90,10 @@ async def test_process_transcript_inserts_chunks(monkeypatch):
     await process_transcript("ep-1", transcript, target_words=2)
 
     deletes = [sql for sql, _ in conn.execute_calls if sql.strip().startswith("DELETE")]
-    inserts = [(sql, args) for sql, args in conn.execute_calls if "INSERT INTO transcript_chunks" in sql]
+    inserts = [(sql, args) for sql, args in conn.executemany_calls if "INSERT INTO transcript_chunks" in sql]
     assert len(deletes) == 1
     assert len(inserts) == 1
-    args = inserts[0][1]
+    args = inserts[0][1][0]
     assert args[0] == "ep-1"
     assert args[2] == "hello world"
     assert args[14] == "vid1"
@@ -410,7 +410,7 @@ async def test_analytics_record_search_and_open(monkeypatch):
         return True
 
     monkeypatch.setattr(analytics.pipeline_settings, "get", fake_get)
-    conn = FakeConn(execute_result="INSERT 0 1")
+    conn = FakeConn(fetchval_results=[1, 1], execute_result="INSERT 0 1")
     monkeypatch.setattr(analytics.db, "get_pool", lambda: ConnectionPool(conn))
 
     ok = await analytics.record_search(

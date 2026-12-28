@@ -5,19 +5,25 @@ import { redirect } from 'next/navigation';
 import { ADMIN_SESSION_SECONDS, createAdminToken } from '@/lib/auth';
 import { checkAdminRateLimit, resetAdminRateLimit } from '@/lib/adminRateLimit';
 import { getClientIpFromHeaders } from '@/lib/validation';
-import { safeCompare } from '@/lib/safeCompare';
+import { verifyAdminPassword } from '@/lib/adminPassword';
 
 export async function loginAction(formData: FormData) {
   const requestHeaders = await headers();
   const rateKey = `admin:login:${getClientIpFromHeaders(requestHeaders)}`;
   const attempt = checkAdminRateLimit(rateKey, 8, 15 * 60_000);
-  if (!attempt.ok) {
+  // Secondary global cap slows distributed guessing against the single admin password.
+  const globalAttempt = checkAdminRateLimit('admin:login:global', 100, 15 * 60_000);
+  if (!attempt.ok || !globalAttempt.ok) {
     redirect('/admin/login?error=rate');
   }
 
-  const password = formData.get('password') as string;
-  const expected = process.env.ADMIN_PASSWORD;
-  if (!password || !expected || !safeCompare(password, expected)) {
+  const rawPassword = formData.get('password');
+  const password = typeof rawPassword === 'string' ? rawPassword : '';
+  const valid = verifyAdminPassword(password, {
+    hash: process.env.ADMIN_PASSWORD_HASH,
+    plain: process.env.ADMIN_PASSWORD,
+  });
+  if (!password || !valid) {
     redirect('/admin/login?error=1');
   }
   resetAdminRateLimit(rateKey);
@@ -25,7 +31,8 @@ export async function loginAction(formData: FormData) {
   const token = await createAdminToken();
   (await cookies()).set('palpal_admin_session', token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    // Secure by default; only local plain-HTTP development skips it.
+    secure: process.env.NODE_ENV !== 'development',
     sameSite: 'strict',
     maxAge: ADMIN_SESSION_SECONDS,
     path: '/',

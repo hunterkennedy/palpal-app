@@ -30,6 +30,8 @@ async def init_pool() -> None:
         min_size=int(os.environ.get("DB_POOL_MIN", 4)),
         max_size=int(os.environ.get("DB_POOL_MAX", 20)),
         init=_init_conn,
+        command_timeout=int(os.environ.get("DB_COMMAND_TIMEOUT", "30")),
+        timeout=int(os.environ.get("DB_CONNECT_TIMEOUT", "10")),
         max_inactive_connection_lifetime=300,  # recycle idle connections every 5 min
     )
 

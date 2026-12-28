@@ -1,28 +1,62 @@
+import 'server-only';
 import { z } from 'zod';
 
 /**
  * Extract the client IP for rate-limiting.
  *
- * In production the app sits behind a Cloudflare Tunnel, which sets
- * `CF-Connecting-IP` to the real client address and overwrites any value the
- * client supplied. Prefer that header. Only fall back to forwarded-IP headers
- * for local/development requests where Cloudflare is not in front (the
- * production port is bound to 127.0.0.1, so only the local proxy can reach it).
+ * In production the app sits behind a reverse proxy/tunnel. Only a single
+ * explicitly trusted header is consulted in production (default
+ * `CF-Connecting-IP`, set by Cloudflare Tunnel which overwrites any client
+ * supplied value). Set `TRUSTED_PROXY_HEADER` to `cf-connecting-ip`,
+ * `x-real-ip`, `x-forwarded-for`, or `none` to match your proxy. Client
+ * controlled fallback headers are never consulted in production; in local
+ * development we keep the fallback chain so dev servers work without a proxy.
+ *
  * Values are length-limited so a hostile header cannot bloat rate-limit keys.
  */
-export function getClientIpFromHeaders(headers: Headers): string {
-  const cfIp = headers.get('cf-connecting-ip')?.trim();
-  if (cfIp && cfIp.length <= 64 && !/[\s,]/.test(cfIp)) return cfIp;
+type TrustedProxyHeader = 'cf-connecting-ip' | 'x-real-ip' | 'x-forwarded-for' | 'none';
 
-  const realIp = headers.get('x-real-ip')?.trim();
-  if (realIp && realIp.length <= 64 && !/[\s,]/.test(realIp)) return realIp;
-
-  const xff = headers.get('x-forwarded-for');
-  if (xff) {
-    const hops = xff.split(',').map(h => h.trim()).filter(Boolean);
-    if (hops.length) return hops[hops.length - 1].slice(0, 64);
+function resolveTrustedProxyHeader(): TrustedProxyHeader | 'dev-fallback' {
+  const configured = process.env.TRUSTED_PROXY_HEADER?.trim().toLowerCase();
+  if (configured === 'none') return 'none';
+  if (configured === 'cf-connecting-ip' || configured === 'x-real-ip' || configured === 'x-forwarded-for') {
+    return configured;
   }
-  return 'anonymous';
+  return process.env.NODE_ENV === 'production' ? 'cf-connecting-ip' : 'dev-fallback';
+}
+
+function validIp(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed.length > 64 || /[\s,]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function lastForwardedHop(headers: Headers): string | null {
+  const xff = headers.get('x-forwarded-for');
+  if (!xff) return null;
+  const hops = xff.split(',').map((h) => h.trim()).filter(Boolean);
+  if (!hops.length) return null;
+  return hops[hops.length - 1].slice(0, 64);
+}
+
+export function getClientIpFromHeaders(headers: Headers): string {
+  const mode = resolveTrustedProxyHeader();
+  if (mode === 'none') return 'anonymous';
+  if (mode === 'dev-fallback') {
+    return (
+      validIp(headers.get('cf-connecting-ip')) ??
+      validIp(headers.get('x-real-ip')) ??
+      lastForwardedHop(headers) ??
+      'anonymous'
+    );
+  }
+  if (mode === 'cf-connecting-ip') {
+    return validIp(headers.get('cf-connecting-ip')) ?? 'anonymous';
+  }
+  if (mode === 'x-real-ip') {
+    return validIp(headers.get('x-real-ip')) ?? 'anonymous';
+  }
+  return lastForwardedHop(headers) ?? 'anonymous';
 }
 
 export function getClientIp(request: Request): string {

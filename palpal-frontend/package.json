@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "health-check": "curl http://localhost:3001/health",
+    "hash-password": "node scripts/hash-admin-password.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -18,6 +19,7 @@
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "sanitize-html": "^2.18.2",
+    "server-only": "^0.0.1",
     "sharp": "^0.35.5",
     "zod": "^4.1.5"
   },

@@ -6,13 +6,16 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "127.0.0.1:5432:5432"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -24,26 +27,33 @@ services:
       - palpal-network
 
   palpal-frontend:
-    image: ghcr.io/hunterkennedy/palpal-frontend:${IMAGE_TAG:-latest}
+    image: ghcr.io/hunterkennedy/palpal-frontend:${IMAGE_TAG:?Set IMAGE_TAG to a pushed release version}
     container_name: palpal-frontend
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     environment:
-      - PORT=${APP_PORT}
-      - NODE_ENV=${NODE_ENV}
-      - CONDUCTOR_URL=${CONDUCTOR_URL}
-      - CONDUCTOR_ADMIN_KEY=${CONDUCTOR_ADMIN_KEY}
-      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
-      - JWT_SECRET=${JWT_SECRET}
-      - BLURB_API_KEY=${BLURB_API_KEY}
+      - PORT=${APP_PORT:-3001}
+      - NODE_ENV=${NODE_ENV:-production}
+      - CONDUCTOR_URL=${CONDUCTOR_URL:?Set CONDUCTOR_URL in .env}
+      - CONDUCTOR_ADMIN_KEY=${CONDUCTOR_ADMIN_KEY:?Set CONDUCTOR_ADMIN_KEY in .env}
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env}
+      - TRUSTED_PROXY_HEADER=${TRUSTED_PROXY_HEADER:-cf-connecting-ip}
     ports:
-      - "127.0.0.1:${APP_PORT}:${APP_PORT}"
+      - "127.0.0.1:${APP_PORT:-3001}:${APP_PORT:-3001}"
     depends_on:
-      - palpal-conductor
+      palpal-conductor:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${APP_PORT:-3001}/ > /dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${APP_PORT:-3001}/api/health > /dev/null 2>&1 || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 5
@@ -52,28 +62,63 @@ services:
     networks:
       - palpal-network
 
+  palpal-worker-gateway:
+    image: docker.io/library/nginx:1.27-alpine@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
+    container_name: palpal-worker-gateway
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - BLURB_API_KEY=${BLURB_API_KEY:?Set BLURB_API_KEY in .env}
+      - CONDUCTOR_URL=${CONDUCTOR_URL:?Set CONDUCTOR_URL in .env}
+    volumes:
+      - ./palpal-worker-gateway/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "127.0.0.1:${WORKER_GATEWAY_PORT:-8002}:8080"
+    depends_on:
+      palpal-conductor:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health > /dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - palpal-network
+
   palpal-conductor:
-    image: ghcr.io/hunterkennedy/palpal-conductor:${IMAGE_TAG:-latest}
+    image: ghcr.io/hunterkennedy/palpal-conductor:${IMAGE_TAG:?Set IMAGE_TAG to a pushed release version}
     container_name: palpal-conductor
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     environment:
-      - DATABASE_URL=${DATABASE_URL}
-      - BLURB_API_KEY=${BLURB_API_KEY}
-      - PORT=${CONDUCTOR_PORT}
-      - CONDUCTOR_ADMIN_KEY=${CONDUCTOR_ADMIN_KEY}
-      - B2_ENDPOINT_URL=${B2_ENDPOINT_URL}
-      - B2_KEY_ID=${B2_KEY_ID}
-      - B2_APP_KEY=${B2_APP_KEY}
-      - B2_BUCKET=${B2_BUCKET}
+      - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL in .env}
+      - BLURB_API_KEY=${BLURB_API_KEY:?Set BLURB_API_KEY in .env}
+      - PORT=${CONDUCTOR_PORT:-8000}
+      - CONDUCTOR_ADMIN_KEY=${CONDUCTOR_ADMIN_KEY:?Set CONDUCTOR_ADMIN_KEY in .env}
+      - B2_ENDPOINT_URL=${B2_ENDPOINT_URL:-}
+      - B2_KEY_ID=${B2_KEY_ID:-}
+      - B2_APP_KEY=${B2_APP_KEY:-}
+      - B2_BUCKET=${B2_BUCKET:-}
       - B2_DISABLED=${B2_DISABLED:-}
     ports:
-      - "127.0.0.1:${CONDUCTOR_PORT}:${CONDUCTOR_PORT}"
+      - "127.0.0.1:${CONDUCTOR_PORT:-8000}:${CONDUCTOR_PORT:-8000}"
     depends_on:
       postgres:
         condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request,os; urllib.request.urlopen('http://localhost:' + os.environ.get('PORT','8000') + '/health', timeout=5)\" 2>/dev/null || exit 1"]
       interval: 15s

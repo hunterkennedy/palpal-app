@@ -30,7 +30,7 @@
     {
       "label": "Run conductor (live)",
       "type": "shell",
-      "command": "set -a && source .env.dev && set +a && .venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --reload",
+      "command": "set -a && source .env.dev && set +a && .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port ${PORT:-8000} --reload",
       "options": {
         "cwd": "${workspaceFolder}/palpal-conductor"
       },
