@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useTransition } from 'react';
 import { Trash2, Clock, Play, BookmarkX, ChevronDown, Loader2 } from 'lucide-react';
 import { getSavedChunks, unsaveChunk, clearSavedChunks, MAX_SAVED_CHUNKS, type SavedChunk } from '@/lib/cookies';
 import ChunkContextView from '@/components/ChunkContextView';
-import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
+import { getWatchUrl, getWatchText, isChunkContextResponse, isPatreonSource } from '@/lib/chunk-utils';
 import { trackFeature, trackOpen } from '@/lib/analytics';
 import type { ConductorChunk } from '@/lib/conductor';
 import ConfirmDialog from '@/components/ConfirmDialog';
@@ -48,7 +48,13 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
     try {
       const res = await fetch(`/api/chunks?chunkId=${encodeURIComponent(chunkId)}&radius=${radius}`);
       if (!res.ok) throw new Error('Failed');
-      const data: ContextData = await res.json();
+      const raw: unknown = await res.json();
+      if (!isChunkContextResponse(raw)) throw new Error('Invalid chunks response');
+      const data: ContextData = {
+        chunks: raw.chunks as ConductorChunk[],
+        hasMoreBefore: raw.hasMoreBefore,
+        hasMoreAfter: raw.hasMoreAfter,
+      };
       setContextStates(prev => {
         const cur = prev[chunkId];
         let next = data;

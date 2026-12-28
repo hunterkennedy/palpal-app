@@ -169,7 +169,9 @@ def _format_search_rows(rows, spec: HighlightSpec) -> list[ChunkResult]:
 @router.get("/search", tags=["search"], response_model=SearchResponse)
 async def search(
     q: str = Query(..., min_length=1, max_length=500, description="Full-text search query"),
-    podcast_id: str | None = Query(None, description="Filter to a single podcast ID"),
+    podcast_id: str | None = Query(
+        None, max_length=6000, description="Filter to a single podcast ID"
+    ),
     page: int = Query(1, ge=1, le=1000, description="Page number (1-based)"),
     page_size: int = Query(20, ge=1, le=100, description="Results per page"),
     # Typed as date so asyncpg receives a date object: the SQL casts ($5::date)

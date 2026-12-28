@@ -172,6 +172,12 @@ if [[ ! "$PALPAL_APP_USER_VALUE" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
   echo "Error: PALPAL_APP_USER must be a simple SQL identifier" >&2
   exit 2
 fi
+APP_USER_LC="${PALPAL_APP_USER_VALUE,,}"
+OWNER_USER_LC="${POSTGRES_USER_VALUE,,}"
+if [[ "$APP_USER_LC" == "$OWNER_USER_LC" || "$APP_USER_LC" == "postgres" || "$APP_USER_LC" == pg_* ]]; then
+  echo "Error: PALPAL_APP_USER must not be the owner/postgres or a pg_* role" >&2
+  exit 2
+fi
 
 if [[ ! -s "$SECRETS_DIR/palpal_app_password" ]]; then
   echo "Error: app role password secret '$SECRETS_DIR/palpal_app_password' is missing" >&2
@@ -220,6 +226,10 @@ SELECT format(
 \\gexec
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_user')
 \\gexec
+SELECT format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database())
+\\gexec
+SELECT format('REVOKE TEMPORARY ON DATABASE %I FROM %I', current_database(), :'app_user')
+\\gexec
 SELECT format('GRANT USAGE ON SCHEMA public TO %I', :'app_user')
 \\gexec
 SELECT format('REVOKE CREATE ON SCHEMA public FROM %I', :'app_user')
@@ -227,6 +237,18 @@ SELECT format('REVOKE CREATE ON SCHEMA public FROM %I', :'app_user')
 SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', :'app_user')
 \\gexec
 SELECT format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', :'app_user')
+\\gexec
+SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE schema_migrations FROM %I', :'app_user')
+WHERE to_regclass('public.schema_migrations') IS NOT NULL
+\\gexec
+SELECT format('GRANT SELECT ON TABLE schema_migrations TO %I', :'app_user')
+WHERE to_regclass('public.schema_migrations') IS NOT NULL
+\\gexec
+SELECT format('REVOKE DELETE, TRUNCATE ON TABLE admin_audit FROM %I', :'app_user')
+WHERE to_regclass('public.admin_audit') IS NOT NULL
+\\gexec
+SELECT format('GRANT SELECT, INSERT, UPDATE ON TABLE admin_audit TO %I', :'app_user')
+WHERE to_regclass('public.admin_audit') IS NOT NULL
 \\gexec
 SELECT format(
   'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I',

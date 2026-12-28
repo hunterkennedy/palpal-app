@@ -8,7 +8,15 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Path
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 UUID_PATTERN = (
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -17,6 +25,17 @@ UUID_PATTERN = (
 _UUID_RE = re.compile(UUID_PATTERN)
 
 SourceSite = Literal["youtube", "patreon", "rss"]
+
+
+def canonicalize_uuid(value: Any) -> str:
+    """Return a canonical lowercase UUID string, or the stripped input on failure."""
+    if isinstance(value, UUID):
+        return str(value)
+    text = str(value).strip()
+    try:
+        return str(UUID(text))
+    except ValueError, TypeError, AttributeError:
+        return text
 
 
 def _validate_uuid_str(value: Any) -> str:
@@ -30,11 +49,20 @@ def _validate_uuid_str(value: Any) -> str:
     return str(UUID(text))
 
 
+def _canonicalize_uuid_path(value: str) -> str:
+    return str(UUID(value))
+
+
 # Validates a UUID and keeps the value as a canonical string, matching the
 # strings existing SQL params / audit records expect.
 UUIDStr = Annotated[str, BeforeValidator(_validate_uuid_str)]
-# Path parameters: validate syntax with FastAPI and preserve the string as-is.
-UUIDPath = Annotated[str, Path(pattern=UUID_PATTERN)]
+# Path parameters: validate syntax with FastAPI, then canonicalize to lowercase
+# so SQL/AAD/audit comparisons are case-insensitive for UUID inputs.
+UUIDPath = Annotated[
+    str,
+    Path(pattern=UUID_PATTERN),
+    AfterValidator(_canonicalize_uuid_path),
+]
 
 
 class PipelineSettingsUpdate(BaseModel):
@@ -93,6 +121,22 @@ class PodcastOrderRequest(BaseModel):
     )
 
 
+class SourceFilters(BaseModel):
+    """Validated per-source discovery filters (unknown keys rejected)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title_exclude: list[Annotated[str, Field(max_length=200)]] = Field(
+        default_factory=list,
+        max_length=100,
+    )
+
+    @field_validator("title_exclude")
+    @classmethod
+    def _strip_terms(cls, values):
+        return [value.strip() for value in values if value.strip()]
+
+
 class SourceCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -100,7 +144,7 @@ class SourceCreateRequest(BaseModel):
     site: SourceSite = "youtube"
     url: str = Field(min_length=1, max_length=2048)
     enabled: bool = True
-    filters: dict[str, Any] = Field(default_factory=dict)
+    filters: SourceFilters = Field(default_factory=SourceFilters)
 
     @field_validator("url", mode="before")
     @classmethod
@@ -119,7 +163,7 @@ class SourcePreviewRequest(BaseModel):
     site: SourceSite
     name: str | None = Field(default=None, max_length=300)
     enabled: bool | None = None
-    filters: dict[str, Any] | None = None
+    filters: SourceFilters | None = None
 
     @field_validator("url", mode="before")
     @classmethod

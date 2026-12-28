@@ -404,6 +404,9 @@ class _FakeMigrationConn:
         self.fetch_calls.append((sql, args))
         return []
 
+    async def fetchval(self, sql, *args):
+        return None
+
     def transaction(self):
         conn = self
 

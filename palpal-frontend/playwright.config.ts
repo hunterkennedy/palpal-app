@@ -13,10 +13,9 @@ const TEST_ENV = {
   PORT: String(PORT),
   E2E_CONDUCTOR_PORT: String(CONDUCTOR_PORT),
   CONDUCTOR_URL: `http://127.0.0.1:${CONDUCTOR_PORT}`,
-  CONDUCTOR_ADMIN_KEY: process.env.CONDUCTOR_ADMIN_KEY ?? 'e2e-test-conductor-admin-key',
-  JWT_SECRET: process.env.JWT_SECRET ?? 'e2e-test-jwt-secret-with-at-least-32-characters',
+  CONDUCTOR_ADMIN_KEY: 'e2e-test-conductor-admin-key',
+  JWT_SECRET: 'e2e-test-jwt-secret-with-at-least-32-characters',
   ADMIN_PASSWORD_HASH:
-    process.env.ADMIN_PASSWORD_HASH ??
     'scrypt:16384:8:1:b-EuMnUzoxfW0x4I0fHAdQ:3RkRHkDvGTdLjYCaAsmu6ABOz7YJKATDijwvU6L9BOlmvh7cTUCjEig2p5iDEPl7_qiP0I6LujIMYzDlMecSGA',
   NEXT_TELEMETRY_DISABLED: '1',
 };

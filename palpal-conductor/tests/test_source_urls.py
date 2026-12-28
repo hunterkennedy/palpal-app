@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 import config
+import db_migrations
 import handlers
 import job_queue
 import main
@@ -254,16 +255,94 @@ def test_job_payload_and_result_url_fields_encrypt_recursively_and_idempotently(
     assert source_urls.encrypt_job_result(job_id, stored_result) == stored_result
 
 
+def test_url_field_walker_handles_mixed_case_digits_and_url_arrays():
+    job_id = "00000000-0000-0000-0000-0000000000aa"
+    payload = {
+        "URL": "https://feeds.example/one?token=a",
+        "Feed_Url": ["https://feeds.example/two?token=b", "https://feeds.example/three?token=c"],
+        "source2_url": {"nested_url": ["https://feeds.example/four?token=d"]},
+        "items": [{"Thumb_URL": "https://img.example/five.png"}],
+        "keep": "plain",
+    }
+    stored = source_urls.encrypt_job_payload(job_id, payload)
+    serialized = json.dumps(stored)
+    for secret in ("token=a", "token=b", "token=c", "token=d", "five.png"):
+        assert secret not in serialized
+    assert stored["keep"] == "plain"
+    assert all(value.startswith("enc:v1:") for value in stored["Feed_Url"])
+    assert stored["source2_url"]["nested_url"][0].startswith("enc:v1:")
+    assert source_urls.decrypt_job_payload(job_id, stored) == payload
+
+
+def test_plaintext_url_sql_pattern_matches_is_url_field_semantics():
+    import re
+
+    pattern = re.compile(source_urls._PLAINTEXT_URL_JSON_PATTERN)
+    matching_json = [
+        json.dumps({"url": "https://feeds.example/a"}),
+        json.dumps({"URL": "https://feeds.example/a"}),
+        json.dumps({"Feed_Url": "https://feeds.example/a"}),
+        json.dumps({"source2_url": "https://feeds.example/a"}),
+        json.dumps({"feed_url": ["https://feeds.example/a"]}),
+    ]
+    for raw in matching_json:
+        assert pattern.search(raw), raw
+    encrypted = source_urls.encrypt("https://feeds.example/a", "test:ctx")
+    assert pattern.search(json.dumps({"feed_url": [encrypted, "https://feeds.example/b"]}))
+    assert not pattern.search(json.dumps({"url": encrypted}))
+    assert not pattern.search(json.dumps({"urls": ["https://feeds.example/a"]}))
+    assert not pattern.search(json.dumps({"pending_url": None}))
+
+
+def test_uuid_aad_contexts_are_canonicalized_case_insensitively():
+    job_upper = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+    job_lower = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    source_upper = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+    source_lower = source_upper.lower()
+    assert source_urls.source_url_context(job_upper) == source_urls.source_url_context(job_lower)
+    assert source_urls.source_url_context("source-1") == "sources.url:source-1"
+
+    encrypted_payload = source_urls.encrypt_job_payload(
+        job_upper, {"url": "https://feeds.example/job?token=t"}
+    )
+    assert source_urls.decrypt_job_payload(job_lower, encrypted_payload) == {
+        "url": "https://feeds.example/job?token=t"
+    }
+    encrypted_result = source_urls.encrypt_job_result(
+        job_lower, {"to": {"url": "https://feeds.example/result?token=r"}}
+    )
+    assert source_urls.decrypt_job_result(job_upper, encrypted_result) == {
+        "to": {"url": "https://feeds.example/result?token=r"}
+    }
+
+    encrypted_source = source_urls.encrypt_source_url(
+        "https://feeds.example/source?token=s", source_upper
+    )
+    assert (
+        source_urls.decrypt_source_url(encrypted_source, source_lower)
+        == "https://feeds.example/source?token=s"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Backfill                                                                    #
 # --------------------------------------------------------------------------- #
 
 
 def _has_plaintext_url(value):
+    def _url_value_has_plaintext(item):
+        if isinstance(item, str):
+            return not source_urls.is_encrypted(item)
+        if isinstance(item, list):
+            return any(_url_value_has_plaintext(sub) for sub in item)
+        if isinstance(item, dict):
+            return _has_plaintext_url(item)
+        return False
+
     if isinstance(value, dict):
         for key, item in value.items():
-            if source_urls.is_url_field(key) and isinstance(item, str):
-                if not source_urls.is_encrypted(item):
+            if source_urls.is_url_field(key):
+                if _url_value_has_plaintext(item):
                     return True
             elif _has_plaintext_url(item):
                 return True
@@ -282,10 +361,20 @@ class InMemoryBackfillConn:
             job_id: {"payload": payload, "result": result}
             for job_id, (payload, result) in jobs.items()
         }
+        self.settings: dict[str, str] = {}
         self.execute_calls = []
         self.fetch_calls = []
+        self.fetchval_calls = []
+        self.lock_calls = []
+        self.unlock_calls = []
         if already_encrypted_source:
             self.sources.update(already_encrypted_source)
+
+    async def fetchval(self, sql, *args):
+        self.fetchval_calls.append((sql, args))
+        if "FROM settings" in sql:
+            return 1 if args and args[0] in self.settings else None
+        return None
 
     async def fetch(self, sql, *args):
         self.fetch_calls.append((sql, args))
@@ -319,6 +408,16 @@ class InMemoryBackfillConn:
 
     async def execute(self, sql, *args):
         self.execute_calls.append((sql, args))
+        if "pg_advisory_unlock" in sql:
+            self.unlock_calls.append(args)
+            return True
+        if "pg_advisory_lock" in sql:
+            self.lock_calls.append(args)
+            return "SELECT 1"
+        if "INSERT INTO settings" in sql:
+            key, value = args
+            self.settings[key] = value
+            return "INSERT 0 1"
         if "UPDATE sources" in sql:
             source_ids, old_urls, new_urls = args
             changed = 0
@@ -328,15 +427,21 @@ class InMemoryBackfillConn:
                     changed += 1
             return f"UPDATE {changed}"
         if "SET payload" in sql:
-            job_ids, payloads = args
-            for job_id, payload in zip(job_ids, payloads, strict=False):
-                self.jobs[job_id]["payload"] = json.loads(payload)
-            return f"UPDATE {len(job_ids)}"
+            job_ids, old_payloads, payloads = args
+            changed = 0
+            for job_id, old_payload, payload in zip(job_ids, old_payloads, payloads, strict=False):
+                if self.jobs[job_id]["payload"] == json.loads(old_payload):
+                    self.jobs[job_id]["payload"] = json.loads(payload)
+                    changed += 1
+            return f"UPDATE {changed}"
         if "SET result" in sql:
-            job_ids, results = args
-            for job_id, result in zip(job_ids, results, strict=False):
-                self.jobs[job_id]["result"] = json.loads(result)
-            return f"UPDATE {len(job_ids)}"
+            job_ids, old_results, results = args
+            changed = 0
+            for job_id, old_result, result in zip(job_ids, old_results, results, strict=False):
+                if self.jobs[job_id]["result"] == json.loads(old_result):
+                    self.jobs[job_id]["result"] = json.loads(result)
+                    changed += 1
+            return f"UPDATE {changed}"
         return "OK"
 
     def transaction(self):
@@ -435,10 +540,127 @@ async def test_backfill_encrypts_plaintext_rows_in_batches_and_is_idempotent(cap
     assert "https://" not in caplog.text
     assert VALID_KEY_HEX not in caplog.text
 
+    assert conn.settings[source_urls.BACKFILL_MARKER_KEY] == source_urls.BACKFILL_MARKER_VALUE
+    assert conn.lock_calls == [(source_urls.BACKFILL_LOCK_KEY,)]
+    assert conn.unlock_calls == [(source_urls.BACKFILL_LOCK_KEY,)]
+    assert source_urls.BACKFILL_LOCK_KEY != db_migrations.MIGRATION_LOCK_KEY
+
     execute_count = len(conn.execute_calls)
     second = await source_urls.backfill_encrypted_urls(pool, batch_size=2)
     assert second == {"sources_urls": 0, "job_payload_urls": 0, "job_result_urls": 0}
     assert len(conn.execute_calls) == execute_count
+
+
+@pytest.mark.asyncio
+async def test_backfill_mixed_case_arrays_marker_and_force_override(monkeypatch):
+    sources = {"s1": "https://feed.example/one?token=a"}
+    jobs: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+        "j1": (
+            {
+                "URL": "https://feed.example/direct?token=b",
+                "Feed_Url": [
+                    "https://feed.example/array1?token=c",
+                    "https://feed.example/array2?token=d",
+                ],
+                "source2_url": {"nested_url": ["https://feed.example/nested?token=e"]},
+            },
+            {"entries": []},
+        )
+    }
+    conn = InMemoryBackfillConn(sources, jobs)
+    pool = InMemoryBackfillPool(conn)
+
+    first = await source_urls.backfill_encrypted_urls(pool, batch_size=1)
+    assert first == {"sources_urls": 1, "job_payload_urls": 1, "job_result_urls": 0}
+    assert "token=b" not in json.dumps(conn.jobs["j1"]["payload"])
+    assert "token=c" not in json.dumps(conn.jobs["j1"]["payload"])
+    assert "token=d" not in json.dumps(conn.jobs["j1"]["payload"])
+    assert "token=e" not in json.dumps(conn.jobs["j1"]["payload"])
+    assert source_urls.BACKFILL_MARKER_KEY in conn.settings
+
+    # Already complete: subsequent startup returns immediately without scanning.
+    execute_count = len(conn.execute_calls)
+    assert await source_urls.backfill_encrypted_urls(pool, batch_size=1) == {
+        "sources_urls": 0,
+        "job_payload_urls": 0,
+        "job_result_urls": 0,
+    }
+    assert len(conn.execute_calls) == execute_count
+
+    # A new plaintext row is skipped while the marker exists, unless forced.
+    conn.sources["s2"] = "https://feed.example/new?token=f"
+    skipped = await source_urls.backfill_encrypted_urls(pool, batch_size=1)
+    assert skipped["sources_urls"] == 0
+    assert conn.sources["s2"].startswith("https://")
+
+    monkeypatch.setenv(source_urls.FORCE_BACKFILL_ENV, "1")
+    forced = await source_urls.backfill_encrypted_urls(pool, batch_size=1)
+    assert forced["sources_urls"] == 1
+    assert source_urls.decrypt_source_url(conn.sources["s2"], "s2") == (
+        "https://feed.example/new?token=f"
+    )
+    assert source_urls.BACKFILL_MARKER_KEY in conn.settings
+
+
+@pytest.mark.asyncio
+async def test_backfill_failure_does_not_mark_complete_and_unlocks(caplog):
+    class FailingConn(InMemoryBackfillConn):
+        async def execute(self, sql, *args):
+            if "UPDATE sources" in sql:
+                raise RuntimeError("disk full")
+            return await super().execute(sql, *args)
+
+    conn = FailingConn({"s1": "https://feed.example/x?token=a"}, {})
+    pool = InMemoryBackfillPool(conn)
+    with pytest.raises(RuntimeError, match="disk full"):
+        await source_urls.backfill_encrypted_urls(pool, batch_size=1)
+    assert source_urls.BACKFILL_MARKER_KEY not in conn.settings
+    assert conn.unlock_calls == [(source_urls.BACKFILL_LOCK_KEY,)]
+
+
+@pytest.mark.asyncio
+async def test_backfill_optimistic_guard_skips_concurrently_modified_row(caplog):
+    class RacingConn(InMemoryBackfillConn):
+        async def execute(self, sql, *args):
+            if "SET payload" in sql:
+                # Simulate another writer changing the row after it was read.
+                self.jobs["j1"]["payload"] = {"url": "https://other.example/updated?token=other"}
+                self.execute_calls.append((sql, args))
+                return "UPDATE 0"
+            return await super().execute(sql, *args)
+
+    conn = RacingConn(
+        {},
+        {"j1": ({"url": "https://feed.example/old?token=old"}, None)},
+    )
+    pool = InMemoryBackfillPool(conn)
+    with caplog.at_level("WARNING", logger="source_urls"):
+        counts = await source_urls.backfill_encrypted_urls(pool, batch_size=1)
+
+    assert counts["job_payload_urls"] == 0
+    assert conn.jobs["j1"]["payload"] == {"url": "https://other.example/updated?token=other"}
+    assert source_urls.BACKFILL_MARKER_KEY not in conn.settings
+    update_sql = next(sql for sql, _ in conn.execute_calls if "SET payload" in sql)
+    assert "j.payload = v.old_payload::jsonb" in update_sql
+    assert any("concurrently modified" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_backfill_handles_full_scan_across_many_batches():
+    sources = {f"s{i:03d}": f"https://feed.example/{i}?token={i}" for i in range(40)}
+    jobs = {
+        f"j{i:03d}": (
+            {"feed_url": [f"https://feed.example/j{i}?token={i}"]},
+            {"icon": {"url": f"https://img.example/{i}.png"}},
+        )
+        for i in range(40)
+    }
+    conn = InMemoryBackfillConn(sources, jobs)
+    pool = InMemoryBackfillPool(conn)
+    counts = await source_urls.backfill_encrypted_urls(pool, batch_size=3)
+    assert counts == {"sources_urls": 40, "job_payload_urls": 40, "job_result_urls": 40}
+    assert all(url.startswith("enc:v1:") for url in conn.sources.values())
+    assert source_urls.BACKFILL_MARKER_KEY in conn.settings
 
 
 # --------------------------------------------------------------------------- #

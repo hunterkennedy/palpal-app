@@ -27,6 +27,7 @@ import db
 import pipeline_settings as settings
 import source_urls
 from activities.discovery import apply_discovery_results
+from schemas import canonicalize_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -435,6 +436,8 @@ async def build_reconcile_plan(
 
 async def apply_source_rebind(source_id: str, job_id: str, *, auto_queue: bool = True) -> dict:
     """Apply a source-rebind preview snapshot in one transaction."""
+    source_id = canonicalize_uuid(source_id)
+    job_id = canonicalize_uuid(job_id)
     pool = db.get_pool()
     async with pool.acquire() as conn, conn.transaction():
         job = await conn.fetchrow(
@@ -465,7 +468,7 @@ async def apply_source_rebind(source_id: str, job_id: str, *, auto_queue: bool =
         plan = result.get("plan") if isinstance(result.get("plan"), dict) else result
         if not isinstance(plan, dict) or plan.get("kind") != "source_rebind":
             raise SourceRebindError("Preview result is missing its rebind plan")
-        if plan.get("source_id") != source_id:
+        if canonicalize_uuid(plan.get("source_id")) != source_id:
             raise SourceRebindError("Preview belongs to a different source")
 
         source = await conn.fetchrow(

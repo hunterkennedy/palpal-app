@@ -5,9 +5,10 @@ import { buildCorsHeaders } from './cors';
 import { buildAdminUpstreamPath } from './proxyPath';
 import { readBodyWithLimit } from './body';
 import { safeCompare } from './safeCompare';
-import { getClientIpFromHeaders, sanitizeInput, searchSchema } from './validation';
+import { getClientIpFromHeaders, normalizeTrustedProxyHeader, sanitizeInput, searchSchema } from './validation';
 import { validateRuntimeConfig } from './config';
-import { hashAdminPassword, isValidAdminPasswordHash, verifyAdminPassword } from './adminPassword';
+import { MAX_ADMIN_PASSWORD_LENGTH, getAdminCredentialsFromEnv, hashAdminPassword, isValidAdminPasswordHash, verifyAdminPassword } from './adminPassword';
+import { attemptAdminLogin } from './adminLogin';
 import { getSecret, resolveSecret } from './serverSecrets';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,6 +72,20 @@ describe('trusted client IP extraction', () => {
     env.TRUSTED_PROXY_HEADER = 'none';
     expect(getClientIpFromHeaders(headersOf({ 'cf-connecting-ip': '203.0.113.9' }))).toBe('anonymous');
   });
+
+  it('fails closed for invalid configured proxy headers and keeps dev fallback only when unset', () => {
+    const env = process.env as Record<string, string | undefined>;
+    env.NODE_ENV = 'production';
+    env.TRUSTED_PROXY_HEADER = 'cf-connectig-ip';
+    expect(getClientIpFromHeaders(headersOf({ 'cf-connecting-ip': '203.0.113.9' }))).toBe('anonymous');
+    expect(normalizeTrustedProxyHeader(' X-REAL-IP ')).toBe('x-real-ip');
+
+    env.NODE_ENV = 'development';
+    delete env.TRUSTED_PROXY_HEADER;
+    expect(getClientIpFromHeaders(headersOf({ 'x-real-ip': '192.0.2.55' }))).toBe('192.0.2.55');
+    env.TRUSTED_PROXY_HEADER = 'typo';
+    expect(getClientIpFromHeaders(headersOf({ 'cf-connecting-ip': '203.0.113.9' }))).toBe('anonymous');
+  });
 });
 
 describe('startup secret validation', () => {
@@ -118,6 +133,145 @@ describe('startup secret validation', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('validates TRUSTED_PROXY_HEADER case-insensitively and rejects typos', () => {
+    expect(validateRuntimeConfig({ ...valid, TRUSTED_PROXY_HEADER: 'X-Real-IP' })).toEqual([]);
+    expect(validateRuntimeConfig({ ...valid, TRUSTED_PROXY_HEADER: 'NONE' })).toEqual([]);
+    expect(validateRuntimeConfig({ ...valid, TRUSTED_PROXY_HEADER: '' })).toEqual([]);
+    for (const bad of ['cf-connectig-ip', 'x-forwarded-for,cf-connecting-ip', 'trust-all']) {
+      const errors = validateRuntimeConfig({ ...valid, TRUSTED_PROXY_HEADER: bad });
+      expect(errors.some((e) => e.includes('TRUSTED_PROXY_HEADER'))).toBe(true);
+    }
+  });
+
+  it('accepts a valid hash while ignoring missing or empty plaintext secret files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'palpal-admin-creds-'));
+    try {
+      const hash = hashAdminPassword('hash-only-password');
+      const emptyPlain = join(dir, 'empty-plain');
+      writeFileSync(emptyPlain, '\n', { mode: 0o600 });
+      const missingPlain = join(dir, 'missing-plain');
+      const values: Record<string, string | undefined> = {
+        CONDUCTOR_URL: 'http://conductor:8000',
+        CONDUCTOR_ADMIN_KEY: 'a'.repeat(32),
+        JWT_SECRET: 'j'.repeat(48),
+        ADMIN_PASSWORD_HASH: hash,
+        ADMIN_PASSWORD_FILE: emptyPlain,
+      };
+      expect(validateRuntimeConfig(values)).toEqual([]);
+      expect(getAdminCredentialsFromEnv(values)).toEqual({ hash });
+      expect(getAdminCredentialsFromEnv({ ...values, ADMIN_PASSWORD_FILE: missingPlain }))
+        .toEqual({ hash });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a valid hash file even when the plaintext env/file is broken', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'palpal-admin-creds-'));
+    try {
+      const hash = hashAdminPassword('hash-file-password');
+      const hashFile = join(dir, 'hash');
+      const plainFile = join(dir, 'plain');
+      writeFileSync(hashFile, `${hash}\n`, { mode: 0o600 });
+      writeFileSync(plainFile, '', { mode: 0o600 });
+      const values: Record<string, string | undefined> = {
+        CONDUCTOR_URL: 'http://conductor:8000',
+        CONDUCTOR_ADMIN_KEY: 'a'.repeat(32),
+        JWT_SECRET: 'j'.repeat(48),
+        ADMIN_PASSWORD_HASH_FILE: hashFile,
+        ADMIN_PASSWORD_FILE: plainFile,
+        ADMIN_PASSWORD: 'ignored-plaintext-password',
+      };
+      expect(validateRuntimeConfig(values)).toEqual([]);
+      expect(getAdminCredentialsFromEnv(values)).toEqual({ hash });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when a configured hash file is missing or empty even with plaintext present', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'palpal-admin-creds-'));
+    try {
+      const missingHash = join(dir, 'missing-hash');
+      const emptyHash = join(dir, 'empty-hash');
+      writeFileSync(emptyHash, '\n', { mode: 0o600 });
+      const base: Record<string, string | undefined> = {
+        CONDUCTOR_URL: 'http://conductor:8000',
+        CONDUCTOR_ADMIN_KEY: 'a'.repeat(32),
+        JWT_SECRET: 'j'.repeat(48),
+        ADMIN_PASSWORD: 'plaintext-fallback-password',
+      };
+
+      for (const [hashFile, expected] of [
+        [missingHash, 'could not be read'],
+        [emptyHash, 'is empty'],
+      ] as const) {
+        const values = { ...base, ADMIN_PASSWORD_HASH_FILE: hashFile };
+        const creds = getAdminCredentialsFromEnv(values);
+        expect(creds.error).toContain(expected);
+        expect(creds.hash).toBeUndefined();
+        expect(creds.plain).toBeUndefined();
+        const errors = validateRuntimeConfig(values);
+        expect(errors.some((e) => e.includes('ADMIN_PASSWORD_HASH_FILE'))).toBe(true);
+
+        // Runtime auth and login both reject rather than using plaintext.
+        process.env = { ...ORIGINAL_ENV, ...values };
+        delete process.env.ADMIN_PASSWORD_HASH;
+        await expect(createAdminToken()).rejects.toThrow();
+        expect(attemptAdminLogin(`198.51.100.77-${expected}`, 'plaintext-fallback-password', creds))
+          .toBe('invalid');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed for an invalid hash env var or hash file instead of falling back to plaintext', () => {
+    const values: Record<string, string | undefined> = {
+      CONDUCTOR_URL: 'http://conductor:8000',
+      CONDUCTOR_ADMIN_KEY: 'a'.repeat(32),
+      JWT_SECRET: 'j'.repeat(48),
+      ADMIN_PASSWORD_HASH: 'not-a-valid-hash',
+      ADMIN_PASSWORD: 'plaintext-fallback-password',
+    };
+    const creds = getAdminCredentialsFromEnv(values);
+    expect(creds.error).toContain('not a valid scrypt hash');
+    expect(creds.hash).toBeUndefined();
+    expect(creds.plain).toBeUndefined();
+    expect(validateRuntimeConfig(values).some((e) => e.includes('ADMIN_PASSWORD_HASH'))).toBe(true);
+
+    const dir = mkdtempSync(join(tmpdir(), 'palpal-bad-hash-'));
+    try {
+      const badHashFile = join(dir, 'bad-hash');
+      writeFileSync(badHashFile, 'not-a-valid-hash\n', { mode: 0o600 });
+      const fileValues: Record<string, string | undefined> = {
+        ...values,
+        ADMIN_PASSWORD_HASH: undefined,
+        ADMIN_PASSWORD_HASH_FILE: badHashFile,
+      };
+      const fileCreds = getAdminCredentialsFromEnv(fileValues);
+      expect(fileCreds.error).toContain('not a valid scrypt hash');
+      expect(fileCreds.plain).toBeUndefined();
+      expect(validateRuntimeConfig(fileValues).some((e) => e.includes('ADMIN_PASSWORD_HASH'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the plaintext fallback working when no hash is configured', () => {
+    const values: Record<string, string | undefined> = {
+      CONDUCTOR_URL: 'http://conductor:8000',
+      CONDUCTOR_ADMIN_KEY: 'a'.repeat(32),
+      JWT_SECRET: 'j'.repeat(48),
+      ADMIN_PASSWORD: 'plaintext-fallback-password',
+    };
+    expect(validateRuntimeConfig(values)).toEqual([]);
+    expect(getAdminCredentialsFromEnv(values)).toEqual({ plain: 'plaintext-fallback-password' });
+    // An empty env var (as in .env.example) is treated as unconfigured.
+    expect(getAdminCredentialsFromEnv({ ...values, ADMIN_PASSWORD_HASH: '' }))
+      .toEqual({ plain: 'plaintext-fallback-password' });
   });
 
   it('rejects placeholders, short secrets, bad hashes, and missing credentials', () => {
@@ -295,6 +449,27 @@ describe('admin password hashing', () => {
     expect(verifyAdminPassword('secret', { plain: 'secret' })).toBe(true);
     expect(verifyAdminPassword('nope', { plain: 'secret' })).toBe(false);
     expect(verifyAdminPassword('secret', {})).toBe(false);
+  });
+
+  it('refuses passwords longer than the maximum length before scrypt', () => {
+    const hash = hashAdminPassword('short-password');
+    const long = 'a'.repeat(MAX_ADMIN_PASSWORD_LENGTH + 1);
+    expect(verifyAdminPassword(long, { hash })).toBe(false);
+    expect(verifyAdminPassword(long, { plain: long })).toBe(false);
+  });
+
+  it('returns no auth fingerprint when configured hash credentials are invalid or unreadable', async () => {
+    process.env.JWT_SECRET = 'a-long-test-secret-that-is-at-least-32-chars';
+    process.env.ADMIN_PASSWORD = 'valid-plaintext-password';
+    process.env.ADMIN_PASSWORD_HASH = 'not-a-valid-hash';
+    delete process.env.ADMIN_PASSWORD_HASH_FILE;
+    await expect(createAdminToken()).rejects.toThrow();
+    expect(await verifyAdminToken('not-a-token')).toBe(false);
+
+    delete process.env.ADMIN_PASSWORD_HASH;
+    process.env.ADMIN_PASSWORD_HASH_FILE = '/nonexistent/palpal-admin-hash';
+    await expect(createAdminToken()).rejects.toThrow();
+    expect(await verifyAdminToken('not-a-token')).toBe(false);
   });
 
   it('binds tokens to the password hash and invalidates on hash rotation', async () => {

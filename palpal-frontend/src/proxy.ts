@@ -10,8 +10,10 @@ function generateNonce(): string {
   return btoa(binary);
 }
 
-function buildCsp(nonce: string): string {
-  const isDev = process.env.NODE_ENV !== 'production';
+export function buildCsp(nonce: string): string {
+  // Only an explicit development env gets 'unsafe-eval'; production and any
+  // unset/test/default environment stay strict.
+  const isDev = process.env.NODE_ENV === 'development';
   const scriptSrc = isDev
     ? `'self' 'nonce-${nonce}' 'strict-dynamic' 'unsafe-eval'`
     : `'self' 'nonce-${nonce}' 'strict-dynamic'`;
@@ -63,7 +65,7 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      source: '/((?!_next/static|_next/image|favicon.ico|.*\\..*).*)',
+      source: '/((?!_next/static|_next/image|favicon\\.ico|icon\\.png|robots\\.txt|sitemap\\.xml|.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico|css|js|map|woff|woff2|ttf|otf|avif)$).*)',
       missing: [
         { type: 'header', key: 'next-router-prefetch' },
         { type: 'header', key: 'purpose', value: 'prefetch' },

@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -28,6 +29,40 @@ jobs:
           # Avoid PR comments so the job only needs contents: read.
           GITLEAKS_ENABLE_COMMENTS: 'false'
           # GITLEAKS_LICENSE is only required for organization-owned repos.
+
+  backup-crypt:
+    name: Backup crypto roundtrip & tamper test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+      - name: Test backup-crypt roundtrip and tamper detection
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          umask 077
+          node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))' > "$tmp/backup.key"
+          chmod 600 "$tmp/backup.key"
+          printf 'hello backup world\n%.0s' {1..1000} > "$tmp/plain"
+          node scripts/backup-crypt.mjs encrypt "$tmp/backup.key" < "$tmp/plain" > "$tmp/backup.enc"
+          [ "$(head -c 9 "$tmp/backup.enc")" = "PALPALBK1" ]
+          node scripts/backup-crypt.mjs decrypt "$tmp/backup.key" < "$tmp/backup.enc" > "$tmp/out"
+          cmp "$tmp/plain" "$tmp/out"
+          node scripts/backup-crypt.mjs verify "$tmp/backup.key" < "$tmp/backup.enc"
+          cp "$tmp/backup.enc" "$tmp/tampered.enc"
+          node -e 'const fs=require("node:fs");const p=process.argv[1];const b=fs.readFileSync(p);b[Math.floor(b.length/2)]^=1;fs.writeFileSync(p,b)' "$tmp/tampered.enc"
+          if node scripts/backup-crypt.mjs decrypt "$tmp/backup.key" < "$tmp/tampered.enc" > /dev/null 2>&1; then
+            echo "tampered backup was accepted" >&2
+            exit 1
+          fi
+          echo "backup-crypt roundtrip and tamper test passed"
 
   conductor:
     name: Conductor security tests & audit
@@ -40,6 +75,8 @@ jobs:
       SOURCE_URL_ENCRYPTION_KEY: 8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d # gitleaks:allow
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           # Aligned with palpal-conductor/Dockerfile (python:3.15-slim).
@@ -51,8 +88,9 @@ jobs:
           pip install pip-audit==2.10.1
       - name: Audit Python dependencies
         run: |
-          pip-audit -r requirements.txt
-          pip-audit -r requirements-dev.txt
+          # Audit the pinned/hashed environment installed above instead of
+          # letting pip-audit re-resolve unpinned requirements files.
+          pip-audit
       - name: Lint Python
         run: ruff check .
       - name: Check Python formatting
@@ -70,7 +108,7 @@ jobs:
         working-directory: palpal-conductor
     services:
       postgres:
-        image: postgres:16-alpine
+        image: docker.io/library/postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae
         env:
           POSTGRES_USER: palpal_test
           POSTGRES_PASSWORD: palpal_test_password
@@ -90,6 +128,8 @@ jobs:
       SOURCE_URL_ENCRYPTION_KEY: 8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d # gitleaks:allow
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           # Aligned with palpal-conductor/Dockerfile (python:3.15-slim).
@@ -100,6 +140,46 @@ jobs:
           pip install --require-hashes -r requirements-dev.lock
       - name: Run Postgres integration tests
         run: pytest -q tests/test_postgres_integration.py
+      - name: Provision least-privilege app role
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+
+          import asyncpg
+
+          async def main() -> None:
+              conn = await asyncpg.connect(os.environ["TEST_DATABASE_URL"])
+              try:
+                  await conn.execute(
+                      "CREATE ROLE palpal_test_app LOGIN PASSWORD 'palpal_test_app_password'"
+                  )
+                  await conn.execute("GRANT CONNECT ON DATABASE palpal_test TO palpal_test_app")
+                  await conn.execute("GRANT USAGE ON SCHEMA public TO palpal_test_app")
+                  await conn.execute(
+                      "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public "
+                      "TO palpal_test_app"
+                  )
+                  await conn.execute(
+                      "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO palpal_test_app"
+                  )
+                  await conn.execute(
+                      "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
+                      "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO palpal_test_app"
+                  )
+                  await conn.execute(
+                      "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
+                      "GRANT USAGE, SELECT ON SEQUENCES TO palpal_test_app"
+                  )
+              finally:
+                  await conn.close()
+
+          asyncio.run(main())
+          PY
+      - name: Run DB role least-privilege tests
+        env:
+          TEST_APP_DATABASE_URL: postgresql://palpal_test_app:palpal_test_app_password@127.0.0.1:5432/palpal_test
+        run: pytest -q tests/test_db_roles.py
 
   frontend:
     name: Frontend security tests, lint, build & audit
@@ -115,6 +195,8 @@ jobs:
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'

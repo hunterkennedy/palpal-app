@@ -2,8 +2,12 @@ import { revalidateTag } from 'next/cache';
 
 /**
  * Cache tags used on conductor-backed fetches. Admin mutations revalidate
- * these tags so public podcast/search/chunk data refreshes without waiting for
- * the fetch TTL.
+ * these tags immediately ({ expire: 0 }) so public podcast/search/chunk data
+ * refreshes without waiting for the fetch TTL.
+ *
+ * Note: external CDN caches cannot be purged by revalidateTag; the public API
+ * routes bound residual stale-while-revalidate staleness with shorter
+ * s-maxage/stale-while-revalidate values.
  */
 export const CACHE_TAGS = {
   podcasts: 'podcasts',
@@ -67,7 +71,7 @@ function isMissingRequestScope(error: unknown): boolean {
 export function invalidateCacheTags(tags: readonly CacheTag[]): void {
   for (const tag of tags) {
     try {
-      revalidateTag(tag, 'max');
+      revalidateTag(tag, { expire: 0 });
     } catch (error) {
       // Route handlers always run inside a request scope; unit tests and
       // scripts may not. Never fail the mutation because cache invalidation

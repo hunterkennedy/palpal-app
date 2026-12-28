@@ -81,3 +81,20 @@ export function getWatchText(hit: SearchHit | ChunkLike): string {
   }
   return 'Watch on YouTube';
 }
+
+export interface ChunkContextResponseShape {
+  chunks: unknown[];
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+}
+
+/** Validate the /api/chunks response shape before rendering context. */
+export function isChunkContextResponse(value: unknown): value is ChunkContextResponseShape {
+  if (!value || typeof value !== 'object') return false;
+  const data = value as Record<string, unknown>;
+  return (
+    Array.isArray(data.chunks) &&
+    typeof data.hasMoreBefore === 'boolean' &&
+    typeof data.hasMoreAfter === 'boolean'
+  );
+}

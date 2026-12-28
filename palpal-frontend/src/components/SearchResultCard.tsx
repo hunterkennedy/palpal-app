@@ -14,7 +14,7 @@ import Image from 'next/image';
 import sanitizeHtml from 'sanitize-html';
 import { SearchHit } from '@/types';
 import { PodcastConfig } from '@/types/podcast';
-import { getWatchUrl, getWatchText, isPatreonSource } from '@/lib/chunk-utils';
+import { getWatchUrl, getWatchText, isChunkContextResponse, isPatreonSource } from '@/lib/chunk-utils';
 import { trackFeature, trackOpen } from '@/lib/analytics';
 import ChunkContextView from '@/components/ChunkContextView';
 import type { ConductorChunk } from '@/lib/conductor';
@@ -90,7 +90,13 @@ export default function SearchResultCard({
       try {
         const res = await fetch(`/api/chunks?chunkId=${encodeURIComponent(hit.id)}&radius=${r}`);
         if (!res.ok) throw new Error('Failed');
-        const data: ContextData = await res.json();
+        const raw: unknown = await res.json();
+        if (!isChunkContextResponse(raw)) throw new Error('Invalid chunks response');
+        const data: ContextData = {
+          chunks: raw.chunks as ConductorChunk[],
+          hasMoreBefore: raw.hasMoreBefore,
+          hasMoreAfter: raw.hasMoreAfter,
+        };
         // If loading more didn't extend the window, suppress the button in that direction
         setContextData(prev => {
           if (prev && r > 2) {

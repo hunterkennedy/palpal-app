@@ -49,7 +49,7 @@ function chunk(id = 'c1') {
 }
 
 describe('conductor server client', () => {
-  it('builds search query params and forwards client IP', async () => {
+  it('builds search query params without per-client forwarding headers', async () => {
     vi.mocked(fetch).mockResolvedValue(jsonResponse({
       total: 1, page: 2, page_size: 5, results: [chunk()], corrected_query: 'fixed',
     }));
@@ -60,7 +60,7 @@ describe('conductor server client', () => {
       page_size: 5,
       date_from: '2026-01-01',
       date_to: '2026-12-31',
-    }, '203.0.113.9');
+    });
     expect(data.total).toBe(1);
     expect(data.corrected_query).toBe('fixed');
     const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
@@ -72,7 +72,7 @@ describe('conductor server client', () => {
     expect(parsed.searchParams.get('page_size')).toBe('5');
     expect(parsed.searchParams.get('date_from')).toBe('2026-01-01');
     expect(parsed.searchParams.get('date_to')).toBe('2026-12-31');
-    expect(init.headers).toEqual({ 'X-Forwarded-For': '203.0.113.9' });
+    expect(init.headers).toBeUndefined();
     expect(init.next).toEqual({ revalidate: 300, tags: ['search'] });
   });
 

@@ -383,8 +383,9 @@ export function CopyText({
 /** Correct public/source URL for an episode. RSS feeds are private-token URLs
  *  and intentionally do not get an external watch link. */
 export function episodeUrl(episode: { site: string; video_id: string; youtube_url?: string }): string | null {
-  if (episode.site === 'patreon') return `https://www.patreon.com/posts/${episode.video_id}`;
-  if (episode.site === 'youtube') return `https://www.youtube.com/watch?v=${episode.video_id}`;
+  const videoId = encodeURIComponent(episode.video_id);
+  if (episode.site === 'patreon') return `https://www.patreon.com/posts/${videoId}`;
+  if (episode.site === 'youtube') return `https://www.youtube.com/watch?v=${videoId}`;
   return null;
 }
 

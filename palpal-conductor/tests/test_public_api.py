@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import date
 
@@ -5,6 +6,7 @@ import pytest
 
 import caches
 import main
+from routers import public as public_router
 from tests.fakes import FakePool
 
 CHUNK_ID = "00000000-0000-0000-0000-0000000000e2"
@@ -301,6 +303,53 @@ async def test_podcasts_lists_and_caches_public_config(monkeypatch):
         assert first.json()[0]["has_icon"] is True
         assert second.status_code == 200
         assert len(pool.fetch_calls) == 1  # second served from cache
+    finally:
+        caches.bust_podcasts_cache()
+
+
+@pytest.mark.asyncio
+async def test_podcasts_cache_bust_during_inflight_load_does_not_store_stale(monkeypatch):
+    caches.bust_podcasts_cache()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    def podcast(pid):
+        return {
+            "id": pid,
+            "display_name": pid,
+            "image": "",
+            "has_icon": False,
+            "social_sections": [],
+            "display_order": 1,
+        }
+
+    async def fake_fetch():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+            return [podcast("stale")]
+        return [podcast("fresh")]
+
+    monkeypatch.setattr(public_router, "_fetch_podcasts", fake_fetch)
+    try:
+        async with client() as c:
+            stale_request = asyncio.create_task(c.get("/podcasts"))
+            await started.wait()
+            caches.bust_podcasts_cache()
+            release.set()
+            stale_response = await stale_request
+            assert stale_response.status_code == 200
+            assert stale_response.json()[0]["id"] == "stale"
+
+            fresh_response = await c.get("/podcasts")
+            assert fresh_response.status_code == 200
+            assert fresh_response.json()[0]["id"] == "fresh"
+        assert calls == 2
+        cached = caches.get_podcasts()
+        assert cached[0]["id"] == "fresh"
     finally:
         caches.bust_podcasts_cache()
 

@@ -83,23 +83,47 @@ async def test_source_url_validation_blocks_ssrf_and_wrong_hosts():
             await url_validation.validate_source_url(site, url)
 
 
-def test_redact_text_urls_strips_credentials_and_query_tokens():
+def test_redact_text_urls_strips_credentials_paths_and_query_tokens():
     text = (
-        "failed fetching https://feeds.example/private?token=supersecret "
+        "failed fetching https://feeds.example/private/token123?token=supersecret "
         "and https://user:pass@example.com/feed?a=1&b=2"
     )
     cleaned = redaction.redact_text_urls(text)
     assert "supersecret" not in cleaned
+    assert "token123" not in cleaned
     assert "user:pass" not in cleaned
     assert cleaned == (
-        "failed fetching https://feeds.example/private?[redacted] "
-        "and https://[redacted]@example.com/feed?[redacted]"
+        "failed fetching https://feeds.example/[redacted] and https://example.com/[redacted]"
     )
     assert redaction.redact_text_urls("https://www.youtube.com/watch?v=abc") == (
-        "https://www.youtube.com/watch?[redacted]"
+        "https://www.youtube.com/[redacted]"
     )
     assert redaction.redact_text_urls("plain message") == "plain message"
     assert redaction.redact_text_urls(None) == ""
+
+
+def test_redact_text_urls_fails_closed_on_malformed_urls_and_ports():
+    assert redaction.redact_text_urls("bad http://[::1/feed") == "bad [redacted]"
+    assert redaction.redact_text_urls("bad http://example.com:99999/feed") == "bad [redacted]"
+    assert redaction.redact_text_urls("bad http://example.com:abc/feed") == "bad [redacted]"
+    assert (
+        redaction.redact_text_urls("ok http://[2001:db8::1]:8080/private?token=x")
+        == "ok http://[2001:db8::1]:8080/[redacted]"
+    )
+    assert redaction.redact_text_urls("http:///no-host") == "[redacted]"
+
+
+def test_redact_text_urls_recurses_through_json_values():
+    value = {
+        "detail": "fetch https://feeds.example/private/token?x=1 failed",
+        "nested": [{"error": "https://user:pass@example.com/a/b"}],
+        "count": 3,
+    }
+    cleaned = redaction.redact_deep(value)
+    assert "token" not in str(cleaned)
+    assert "user:pass" not in str(cleaned)
+    assert cleaned["count"] == 3
+    assert cleaned["detail"] == "fetch https://feeds.example/[redacted] failed"
 
 
 @pytest.mark.asyncio
@@ -117,3 +141,11 @@ async def test_worker_complete_rejects_invalid_json_before_marking_complete(monk
         )
     assert res.status_code == 400
     assert pool.fetchrow_calls == []
+
+
+def test_normalize_youtube_url_encodes_playlist_value():
+    assert main._normalize_youtube_url("https://youtu.be/abc?list=PL99") == (
+        "https://www.youtube.com/playlist?list=PL99"
+    )
+    normalized = main._normalize_youtube_url("https://youtu.be/abc?list=PL%26injected%3D1")
+    assert normalized == "https://www.youtube.com/playlist?list=PL%26injected%3D1"

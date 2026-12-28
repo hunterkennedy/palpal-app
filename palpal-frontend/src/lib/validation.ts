@@ -10,19 +10,39 @@ import { z } from 'zod';
  * supplied value). Set `TRUSTED_PROXY_HEADER` to `cf-connecting-ip`,
  * `x-real-ip`, `x-forwarded-for`, or `none` to match your proxy. Client
  * controlled fallback headers are never consulted in production; in local
- * development we keep the fallback chain so dev servers work without a proxy.
+ * development we keep the fallback chain only when the variable is unset so
+ * dev servers work without a proxy.
  *
- * Values are length-limited so a hostile header cannot bloat rate-limit keys.
+ * Invalid/unknown configured values fail closed at runtime (`none` ->
+ * anonymous IP; startup validation rejects them outright). Values are
+ * length-limited so a hostile header cannot bloat rate-limit keys.
  */
-type TrustedProxyHeader = 'cf-connecting-ip' | 'x-real-ip' | 'x-forwarded-for' | 'none';
+export const TRUSTED_PROXY_HEADERS = [
+  'cf-connecting-ip',
+  'x-real-ip',
+  'x-forwarded-for',
+  'none',
+] as const;
+export type TrustedProxyHeader = (typeof TRUSTED_PROXY_HEADERS)[number];
 
-function resolveTrustedProxyHeader(): TrustedProxyHeader | 'dev-fallback' {
-  const configured = process.env.TRUSTED_PROXY_HEADER?.trim().toLowerCase();
-  if (configured === 'none') return 'none';
-  if (configured === 'cf-connecting-ip' || configured === 'x-real-ip' || configured === 'x-forwarded-for') {
-    return configured;
+export function normalizeTrustedProxyHeader(
+  value: string | undefined | null,
+): TrustedProxyHeader | null {
+  const configured = value?.trim().toLowerCase();
+  if (!configured) return null;
+  return (TRUSTED_PROXY_HEADERS as readonly string[]).includes(configured)
+    ? (configured as TrustedProxyHeader)
+    : null;
+}
+
+export function resolveTrustedProxyHeader(
+  env: Record<string, string | undefined> = process.env,
+): TrustedProxyHeader | 'dev-fallback' {
+  const raw = env.TRUSTED_PROXY_HEADER?.trim();
+  if (raw) {
+    return normalizeTrustedProxyHeader(raw) ?? 'none';
   }
-  return process.env.NODE_ENV === 'production' ? 'cf-connecting-ip' : 'dev-fallback';
+  return env.NODE_ENV === 'production' ? 'cf-connecting-ip' : 'dev-fallback';
 }
 
 function validIp(value: string | null | undefined): string | null {

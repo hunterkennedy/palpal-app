@@ -30,6 +30,10 @@ TIMEZONE = ZoneInfo(TIMEZONE_NAME)
 MAX_QUERY_LENGTH = 200
 MAX_PODCAST_IDS = 10
 MAX_FILTER_PODCAST_IDS = 50
+MAX_VISITORS = 100_000
+MAX_FEATURE_VISITORS = 100_000
+MAX_FEATURE_BUCKETS = 256
+MAX_QUERIES_PER_DAY = 10_000
 ALLOWED_SOURCE_SITES = ("youtube", "patreon", "rss")
 
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
@@ -182,7 +186,7 @@ def _note_visitor(client_ip: str | None) -> int:
     """Add the IP's daily hash to the in-memory set and return the set size."""
     _rotate_day()
     digest = _visitor_digest(client_ip)
-    if digest:
+    if digest and (digest in _visitors or len(_visitors) < MAX_VISITORS):
         _visitors.add(digest)
     return len(_visitors)
 
@@ -190,9 +194,15 @@ def _note_visitor(client_ip: str | None) -> int:
 def _note_feature_visitor(feature: str, action: str, client_ip: str | None) -> int:
     """Track unique daily visitors for one allowlisted feature event, in memory."""
     _rotate_day()
-    bucket = _feature_visitors.setdefault((feature, action), set())
+    key = (feature, action)
+    bucket = _feature_visitors.get(key)
+    if bucket is None:
+        if len(_feature_visitors) >= MAX_FEATURE_BUCKETS:
+            return 0
+        bucket = set()
+        _feature_visitors[key] = bucket
     digest = _visitor_digest(client_ip)
-    if digest:
+    if digest and (digest in bucket or len(bucket) < MAX_FEATURE_VISITORS):
         bucket.add(digest)
     return len(bucket)
 
@@ -288,7 +298,15 @@ async def record_search(
                     INSERT INTO analytics_query_daily
                         (day, query, searches, zero_result_searches,
                          corrected_searches, low_result_searches)
-                    VALUES ($1, $2, 1, $3, $4, $5)
+                    SELECT $1::date, $2::text, 1::bigint, $3::bigint, $4::bigint, $5::bigint
+                    WHERE EXISTS (
+                        SELECT 1 FROM analytics_query_daily
+                        WHERE day = $1::date AND query = $2::text
+                    )
+                    OR (
+                        SELECT COUNT(*) FROM analytics_query_daily
+                        WHERE day = $1::date
+                    ) < $6::bigint
                     ON CONFLICT (day, query) DO UPDATE SET
                         searches = analytics_query_daily.searches + 1,
                         zero_result_searches = analytics_query_daily.zero_result_searches
@@ -303,6 +321,7 @@ async def record_search(
                 zero_result,
                 corrected_flag,
                 low_result,
+                int(MAX_QUERIES_PER_DAY),
             )
 
         # One upsert per podcast covering both counters: a podcast can be in
@@ -400,14 +419,37 @@ async def record_open(
     podcast_id = cleaned_podcast_id
 
     source_site = (source_site or "").strip()[:50] or None
-    if source_site not in ALLOWED_SOURCE_SITES:
-        source_site = None
+    if source_site is not None and source_site not in ALLOWED_SOURCE_SITES:
+        return False
     day = today()
     pool = db.get_pool()
     async with pool.acquire() as conn, conn.transaction():
         podcast_exists = await conn.fetchval("SELECT 1 FROM podcasts WHERE id = $1", podcast_id)
         if not podcast_exists:
             return False
+        if chunk_id is not None:
+            chunk_row = await conn.fetchrow(
+                """
+                SELECT episode_id::text AS episode_id, podcast_id, site
+                FROM transcript_chunks
+                WHERE id = $1::uuid
+                """,
+                chunk_id,
+            )
+            if not chunk_row:
+                return False
+            chunk_episode_id = str(chunk_row["episode_id"]).lower()
+            chunk_podcast_id = chunk_row["podcast_id"]
+            chunk_site = chunk_row["site"] or None
+            if episode_id is not None and str(episode_id).lower() != chunk_episode_id:
+                return False
+            if chunk_podcast_id and chunk_podcast_id != podcast_id:
+                return False
+            if source_site is not None and chunk_site != source_site:
+                return False
+            episode_id = chunk_row["episode_id"]
+            if source_site is None and chunk_site in ALLOWED_SOURCE_SITES:
+                source_site = chunk_site
         await conn.execute(
             """
                 INSERT INTO analytics_search_daily (day, opens)

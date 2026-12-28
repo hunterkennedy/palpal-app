@@ -249,6 +249,7 @@ class _SearchFilter(logging.Filter):
 
 
 MAX_WORKER_COMPLETE_BYTES = 64 * 1024 * 1024  # transcript JSON result cap
+MAX_WORKER_SMALL_BODY_BYTES = 1024 * 1024  # fail/progress/heartbeat body cap
 _placeholders_cache: list[str] | None = None
 
 # Remember the original B2 activity callables so route helpers can honor
@@ -313,8 +314,38 @@ async def lifespan(app: FastAPI):
         logger.info("Shutdown complete")
 
 
+class _AdminNoStoreMiddleware:
+    """Pure-ASGI middleware forcing Cache-Control: no-store on /admin/* responses."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path") or ""
+        if not (path == "/admin" or path.startswith("/admin/")):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                headers = [
+                    (key, value)
+                    for key, value in (message.get("headers") or [])
+                    if key.lower() != b"cache-control"
+                ]
+                headers.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 app = FastAPI(title="palpal-conductor", lifespan=lifespan)
 app.add_middleware(RequestIdMiddleware)
+app.add_middleware(_AdminNoStoreMiddleware)
 
 
 async def _invalid_request_data_handler(request: Request, exc: Exception) -> JSONResponse:

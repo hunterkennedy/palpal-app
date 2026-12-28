@@ -1,6 +1,7 @@
 import 'server-only';
 import { randomBytes, scryptSync, timingSafeEqual } from 'crypto';
 import { safeCompare } from './safeCompare';
+import { resolveSecret } from './serverSecrets';
 
 /**
  * Admin password verification helpers.
@@ -9,8 +10,58 @@ import { safeCompare } from './safeCompare';
  * (format: scrypt:N:r:p:saltB64url:hashB64url — colon-delimited so `.env`
  * loaders never treat `$` as variable expansion), so the frontend never needs
  * the plaintext password in its environment. A plaintext ADMIN_PASSWORD is
- * still accepted as a deprecated fallback for existing deployments.
+ * still accepted as a deprecated fallback for existing deployments, but only
+ * when no hash is configured.
  */
+
+export const MAX_ADMIN_PASSWORD_LENGTH = 1024;
+
+export interface AdminCredentials {
+  hash?: string;
+  plain?: string;
+  error?: string;
+}
+
+const INVALID_HASH_ERROR =
+  'ADMIN_PASSWORD_HASH is not a valid scrypt hash (generate one with npm run hash-password)';
+
+function isAdminHashConfigured(env: Record<string, string | undefined>): boolean {
+  if (env.ADMIN_PASSWORD_HASH_FILE?.trim()) return true;
+  const raw = env.ADMIN_PASSWORD_HASH;
+  return typeof raw === 'string' && raw.trim() !== '';
+}
+
+/**
+ * Resolve the admin login credential material from the environment.
+ *
+ * A valid ADMIN_PASSWORD_HASH(_FILE) wins: plaintext ADMIN_PASSWORD(_FILE) is
+ * ignored entirely, including unreadable/empty plaintext files. If a hash is
+ * configured but cannot be read, is empty, or is malformed we fail closed and
+ * never fall back to plaintext. Plaintext remains supported only when no hash
+ * is configured at all (local development / legacy deployments).
+ */
+export function getAdminCredentialsFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): AdminCredentials {
+  if (isAdminHashConfigured(env)) {
+    const resolvedHash = resolveSecret('ADMIN_PASSWORD_HASH', env);
+    if (!resolvedHash) {
+      return { error: 'ADMIN_PASSWORD_HASH is not set' };
+    }
+    if ('error' in resolvedHash) return { error: resolvedHash.error };
+    const hash = resolvedHash.value.trim();
+    if (!hash) return { error: 'ADMIN_PASSWORD_HASH is empty' };
+    if (!isValidAdminPasswordHash(hash)) return { error: INVALID_HASH_ERROR };
+    return { hash };
+  }
+
+  const resolvedPlain = resolveSecret('ADMIN_PASSWORD', env);
+  if (resolvedPlain && 'error' in resolvedPlain) {
+    return { error: resolvedPlain.error };
+  }
+  const plain = resolvedPlain && 'value' in resolvedPlain ? resolvedPlain.value : undefined;
+  return plain ? { plain } : {};
+}
 
 const DEFAULT_N = 16384;
 const DEFAULT_R = 8;
@@ -64,7 +115,9 @@ export function verifyAdminPassword(
   password: string,
   credentials: { hash?: string | null; plain?: string | null },
 ): boolean {
-  if (!password) return false;
+  // Bound input before scrypt so oversized submissions cannot force expensive
+  // derivations.
+  if (!password || password.length > MAX_ADMIN_PASSWORD_LENGTH) return false;
 
   const hashValue = credentials.hash?.trim();
   if (hashValue) {

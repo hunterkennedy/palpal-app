@@ -15,6 +15,7 @@ from schemas import (
     SourceApplyRequest,
     SourcePreviewRequest,
     UUIDPath,
+    canonicalize_uuid,
 )
 from source_rebind import SourceRebindError
 from url_validation import InvalidSourceUrl, validate_source_url
@@ -47,14 +48,21 @@ async def update_pipeline_settings(body: PipelineSettingsUpdate):
 
 @router.post("/admin/discover", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def trigger_discovery(
-    podcast_id: str | None = Query(None, description="Limit discovery to one podcast ID"),
+    podcast_id: str | None = Query(
+        None, max_length=100, description="Limit discovery to one podcast ID"
+    ),
     source_id: str | None = Query(
-        None, pattern=UUID_PATTERN, description="Limit discovery to one source ID"
+        None,
+        pattern=UUID_PATTERN,
+        max_length=36,
+        description="Limit discovery to one source ID",
     ),
     auto_queue: bool = Query(True, description="Automatically queue new episodes for processing"),
     dry_run: bool = Query(False, description="Scrape and summarise only; do not apply results"),
 ):
     """Manually trigger a discovery run (optionally scoped to one podcast or source)."""
+    if source_id is not None:
+        source_id = canonicalize_uuid(source_id)
     coro = compat.call(
         "run_discovery",
         podcast_id=podcast_id,
@@ -143,7 +151,9 @@ async def preview_source_url(source_id: UUIDPath, body: SourcePreviewRequest):
             site=site,
             name=body.name,
             enabled=body.enabled,
-            filters=body.filters,
+            filters=(
+                body.filters.model_dump(exclude_defaults=True) if body.filters is not None else None
+            ),
         )
     except asyncpg.UniqueViolationError:
         raise HTTPException(

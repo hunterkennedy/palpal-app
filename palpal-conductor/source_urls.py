@@ -30,6 +30,7 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
+from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -40,9 +41,16 @@ logger = logging.getLogger(__name__)
 
 KEY_ENV_NAME = "SOURCE_URL_ENCRYPTION_KEY"
 CIPHERTEXT_PREFIX = "enc:v1:"
+BACKFILL_MARKER_KEY = "url_encryption_backfill_v1"
+BACKFILL_MARKER_VALUE = "done"
+FORCE_BACKFILL_ENV = "FORCE_URL_BACKFILL"
+# Deterministic advisory lock key distinct from the migration lock
+# (db_migrations.MIGRATION_LOCK_KEY), serialising concurrent backfills.
+BACKFILL_LOCK_KEY = 0x50414C50414C0002
 # PostgreSQL ARE: a JSONB text URL key whose string value is not yet encrypted.
-# Used by the backfill to skip rows that are already fully encrypted.
-_PLAINTEXT_URL_JSON_PATTERN = r'"([A-Za-z_]*url)"[[:space:]]*:[[:space:]]*"(?!enc:v1:)'
+# Case-insensitive and matching is_url_field() (``url`` or ``*_url`` keys,
+# including mixed case/digits). Used by the backfill to skip fully encrypted rows.
+_PLAINTEXT_URL_JSON_PATTERN = r'(?i)"(?:[^"]*_)?url"\s*:\s*(?:"(?!enc:v1:)|\[[^]]*?"(?!enc:v1:))'
 
 _KEY_BYTES = 32
 _NONCE_BYTES = 12
@@ -76,6 +84,15 @@ def is_url_field(key: Any) -> bool:
         return False
     lowered = key.lower()
     return lowered == "url" or lowered.endswith("_url")
+
+
+def _canonical_id(value: Any) -> str:
+    """Canonicalize UUID-like ids to lowercase; leave legacy non-UUID ids as-is."""
+    text = str(value)
+    try:
+        return str(UUID(text))
+    except ValueError, TypeError, AttributeError:
+        return text
 
 
 def _looks_weak(key: bytes) -> bool:
@@ -210,15 +227,42 @@ def decrypt(value: str, context: str) -> str:
 
 
 def source_url_context(source_id: str) -> str:
-    return f"sources.url:{source_id}"
+    return f"sources.url:{_canonical_id(source_id)}"
 
 
 def encrypt_source_url(url: str, source_id: str) -> str:
-    return encrypt(url, source_url_context(str(source_id)))
+    return encrypt(url, source_url_context(source_id))
 
 
 def decrypt_source_url(value: str, source_id: str) -> str:
-    return decrypt(value, source_url_context(str(source_id)))
+    return decrypt(value, source_url_context(source_id))
+
+
+def _transform_url_value(
+    item: Any,
+    context_path: str,
+    transform: Callable[[str, str], str],
+) -> Any:
+    """Apply the URL transform to a string, list/array of strings, or nested object."""
+    if isinstance(item, str):
+        return transform(item, context_path)
+    if isinstance(item, list):
+        changed = False
+        out: list[Any] = []
+        for index, sub in enumerate(item):
+            updated = _transform_url_value(sub, f"{context_path}[{index}]", transform)
+            if updated != sub:
+                changed = True
+            out.append(updated)
+        return out if changed else item
+    if isinstance(item, dict):
+        return _walk_url_fields(
+            item,
+            context_prefix=context_path,
+            path="",
+            transform=transform,
+        )
+    return item
 
 
 def _walk_url_fields(
@@ -233,8 +277,12 @@ def _walk_url_fields(
         out: dict[str, Any] = {}
         for key, item in value.items():
             child_path = f"{path}.{key}" if path else str(key)
-            if is_url_field(key) and isinstance(item, str):
-                updated = transform(item, f"{context_prefix}:{child_path}")
+            if is_url_field(key):
+                updated = _transform_url_value(
+                    item,
+                    f"{context_prefix}:{child_path}",
+                    transform,
+                )
             else:
                 updated = _walk_url_fields(
                     item,
@@ -274,7 +322,7 @@ def encrypt_job_payload(job_id: str, payload: Any) -> Any:
     """Encrypt URL values in a jobs.payload dict (idempotent)."""
     return _walk_url_fields(
         payload,
-        context_prefix=f"jobs.payload:{job_id}",
+        context_prefix=f"jobs.payload:{_canonical_id(job_id)}",
         path="",
         transform=_encrypt_if_needed,
     )
@@ -284,7 +332,7 @@ def decrypt_job_payload(job_id: str, payload: Any) -> Any:
     """Decrypt URL values in a jobs.payload dict; legacy plaintext passes through."""
     return _walk_url_fields(
         payload,
-        context_prefix=f"jobs.payload:{job_id}",
+        context_prefix=f"jobs.payload:{_canonical_id(job_id)}",
         path="",
         transform=decrypt,
     )
@@ -294,7 +342,7 @@ def encrypt_job_result(job_id: str, result: Any) -> Any:
     """Encrypt URL values in a jobs.result dict (idempotent)."""
     return _walk_url_fields(
         result,
-        context_prefix=f"jobs.result:{job_id}",
+        context_prefix=f"jobs.result:{_canonical_id(job_id)}",
         path="",
         transform=_encrypt_if_needed,
     )
@@ -304,7 +352,7 @@ def decrypt_job_result(job_id: str, result: Any) -> Any:
     """Decrypt URL values in a jobs.result dict; legacy plaintext passes through."""
     return _walk_url_fields(
         result,
-        context_prefix=f"jobs.result:{job_id}",
+        context_prefix=f"jobs.result:{_canonical_id(job_id)}",
         path="",
         transform=decrypt,
     )
@@ -326,12 +374,50 @@ def _updated_rows(result: Any, fallback: int) -> int:
         return fallback
 
 
-async def backfill_encrypted_urls(pool=None, *, batch_size: int = 500) -> dict[str, int]:
+async def _read_backfill_marker(conn) -> bool:
+    fetchval = getattr(conn, "fetchval", None)
+    if callable(fetchval):
+        row = await fetchval(
+            "SELECT 1 FROM settings WHERE key = $1",
+            BACKFILL_MARKER_KEY,
+        )
+        return row is not None
+    rows = await conn.fetch(
+        "SELECT 1 FROM settings WHERE key = $1",
+        BACKFILL_MARKER_KEY,
+    )
+    return bool(rows)
+
+
+async def _mark_backfill_complete(conn) -> None:
+    await conn.execute(
+        """
+        INSERT INTO settings (key, value, updated_at)
+        VALUES ($1, $2, NOW())
+        ON CONFLICT (key) DO UPDATE
+        SET value = EXCLUDED.value, updated_at = NOW()
+        """,
+        BACKFILL_MARKER_KEY,
+        BACKFILL_MARKER_VALUE,
+    )
+
+
+async def backfill_encrypted_urls(
+    pool=None,
+    *,
+    batch_size: int = 500,
+    force: bool | None = None,
+) -> dict[str, int]:
     """Encrypt legacy plaintext URLs in ``sources`` and ``jobs``.
 
     Idempotent and batched: already-encrypted values are skipped, only rows
     that actually change are updated, and each batch runs in its own
-    transaction. Logs counts only and never URL/key values.
+    transaction. A persistent settings marker (``url_encryption_backfill_v1``)
+    lets subsequent startups skip the scans once complete; set
+    ``FORCE_URL_BACKFILL=1`` (or pass ``force=True``) to rescan. Concurrent
+    backfills are serialized with a dedicated advisory lock, and updates use
+    optimistic guards so a concurrent writer's changes are never overwritten.
+    Logs counts only and never URL/key values.
     """
     if pool is None:
         import db
@@ -342,136 +428,198 @@ async def backfill_encrypted_urls(pool=None, *, batch_size: int = 500) -> dict[s
     # Fail fast if the key is missing/invalid even when there is nothing to do.
     get_key()
 
+    if force is None:
+        force = os.environ.get(FORCE_BACKFILL_ENV, "").strip().lower() in ("1", "true", "yes")
+
     counts = {
         "sources_urls": 0,
         "job_payload_urls": 0,
         "job_result_urls": 0,
     }
 
-    # 1) sources.url
-    last_id: str | None = None
-    while True:
-        async with pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                """
-                    SELECT id::text AS id, url
-                    FROM sources
-                    WHERE url NOT LIKE $1
-                      AND ($2::uuid IS NULL OR id > $2::uuid)
-                    ORDER BY id
-                    LIMIT $3
-                    """,
-                f"{CIPHERTEXT_PREFIX}%",
-                last_id,
-                batch_size,
-            )
-            if not rows:
-                break
-            last_id = rows[-1]["id"]
-            pending = [
-                (row["id"], row["url"], encrypt_source_url(row["url"], row["id"]))
-                for row in rows
-                if not is_encrypted(row["url"])
-            ]
-            if pending:
-                updated = await conn.execute(
-                    """
-                        UPDATE sources s
-                        SET url = v.new_url
-                        FROM unnest($1::uuid[], $2::text[], $3::text[])
-                             AS v(id, old_url, new_url)
-                        WHERE s.id = v.id AND s.url = v.old_url
-                        """,
-                    [item[0] for item in pending],
-                    [item[1] for item in pending],
-                    [item[2] for item in pending],
-                )
-                counts["sources_urls"] += _updated_rows(updated, len(pending))
-            if len(rows) < batch_size:
-                break
+    if not force:
+        async with pool.acquire() as check_conn:
+            if await _read_backfill_marker(check_conn):
+                logger.info("Source URL backfill already completed; skipping scan")
+                return counts
 
-    # 2) jobs.payload URL fields
-    last_id = None
-    while True:
-        async with pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                """
-                    SELECT id::text AS id, payload
-                    FROM jobs
-                    WHERE payload::text ~ $1
-                      AND ($2::uuid IS NULL OR id > $2::uuid)
-                    ORDER BY id
-                    LIMIT $3
-                    """,
-                _PLAINTEXT_URL_JSON_PATTERN,
-                last_id,
-                batch_size,
-            )
-            if not rows:
-                break
-            last_id = rows[-1]["id"]
-            pending_payloads = []
-            for row in rows:
-                payload = row["payload"]
-                updated = encrypt_job_payload(row["id"], payload)
-                if updated != payload:
-                    pending_payloads.append((row["id"], json.dumps(updated)))
-            if pending_payloads:
-                updated = await conn.execute(
-                    """
-                        UPDATE jobs j
-                        SET payload = v.payload::jsonb
-                        FROM unnest($1::uuid[], $2::text[]) AS v(id, payload)
-                        WHERE j.id = v.id
-                        """,
-                    [item[0] for item in pending_payloads],
-                    [item[1] for item in pending_payloads],
-                )
-                counts["job_payload_urls"] += _updated_rows(updated, len(pending_payloads))
-            if len(rows) < batch_size:
-                break
+    conflicts = False
+    async with pool.acquire() as conn:
+        await conn.execute("SELECT pg_advisory_lock($1)", BACKFILL_LOCK_KEY)
+        try:
+            if not force and await _read_backfill_marker(conn):
+                logger.info("Source URL backfill completed by another instance; skipping scan")
+                return counts
 
-    # 3) jobs.result URL fields (dry-run rebind plans, icon URLs, ...)
-    last_id = None
-    while True:
-        async with pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                """
-                    SELECT id::text AS id, result
-                    FROM jobs
-                    WHERE result IS NOT NULL
-                      AND result::text ~ $1
-                      AND ($2::uuid IS NULL OR id > $2::uuid)
-                    ORDER BY id
-                    LIMIT $3
-                    """,
-                _PLAINTEXT_URL_JSON_PATTERN,
-                last_id,
-                batch_size,
-            )
-            if not rows:
-                break
-            last_id = rows[-1]["id"]
-            pending_results = []
-            for row in rows:
-                result = row["result"]
-                updated = encrypt_job_result(row["id"], result)
-                if updated != result:
-                    pending_results.append((row["id"], json.dumps(updated)))
-            if pending_results:
-                updated = await conn.execute(
-                    """
-                        UPDATE jobs j
-                        SET result = v.result::jsonb
-                        FROM unnest($1::uuid[], $2::text[]) AS v(id, result)
-                        WHERE j.id = v.id
-                        """,
-                    [item[0] for item in pending_results],
-                    [item[1] for item in pending_results],
+            # 1) sources.url
+            last_id: str | None = None
+            while True:
+                async with conn.transaction():
+                    rows = await conn.fetch(
+                        """
+                            SELECT id::text AS id, url
+                            FROM sources
+                            WHERE url NOT LIKE $1
+                              AND ($2::uuid IS NULL OR id > $2::uuid)
+                            ORDER BY id
+                            LIMIT $3
+                            """,
+                        f"{CIPHERTEXT_PREFIX}%",
+                        last_id,
+                        batch_size,
+                    )
+                    if not rows:
+                        break
+                    last_id = rows[-1]["id"]
+                    pending = [
+                        (row["id"], row["url"], encrypt_source_url(row["url"], row["id"]))
+                        for row in rows
+                        if not is_encrypted(row["url"])
+                    ]
+                    if pending:
+                        updated = await conn.execute(
+                            """
+                                UPDATE sources s
+                                SET url = v.new_url
+                                FROM unnest($1::uuid[], $2::text[], $3::text[])
+                                     AS v(id, old_url, new_url)
+                                WHERE s.id = v.id AND s.url = v.old_url
+                                """,
+                            [item[0] for item in pending],
+                            [item[1] for item in pending],
+                            [item[2] for item in pending],
+                        )
+                        changed = _updated_rows(updated, len(pending))
+                        counts["sources_urls"] += changed
+                        if changed < len(pending):
+                            conflicts = True
+                    if len(rows) < batch_size:
+                        break
+
+            # 2) jobs.payload URL fields
+            last_id = None
+            while True:
+                async with conn.transaction():
+                    rows = await conn.fetch(
+                        """
+                            SELECT id::text AS id, payload
+                            FROM jobs
+                            WHERE payload::text ~ $1
+                              AND ($2::uuid IS NULL OR id > $2::uuid)
+                            ORDER BY id
+                            LIMIT $3
+                            """,
+                        _PLAINTEXT_URL_JSON_PATTERN,
+                        last_id,
+                        batch_size,
+                    )
+                    if not rows:
+                        break
+                    last_id = rows[-1]["id"]
+                    pending_payloads = []
+                    for row in rows:
+                        payload = row["payload"]
+                        updated_payload = encrypt_job_payload(row["id"], payload)
+                        if updated_payload != payload:
+                            pending_payloads.append(
+                                (
+                                    row["id"],
+                                    json.dumps(payload),
+                                    json.dumps(updated_payload),
+                                )
+                            )
+                    if pending_payloads:
+                        updated = await conn.execute(
+                            """
+                                UPDATE jobs j
+                                SET payload = v.payload::jsonb
+                                FROM unnest($1::uuid[], $2::text[], $3::text[])
+                                     AS v(id, old_payload, payload)
+                                WHERE j.id = v.id AND j.payload = v.old_payload::jsonb
+                                """,
+                            [item[0] for item in pending_payloads],
+                            [item[1] for item in pending_payloads],
+                            [item[2] for item in pending_payloads],
+                        )
+                        changed = _updated_rows(updated, len(pending_payloads))
+                        counts["job_payload_urls"] += changed
+                        if changed < len(pending_payloads):
+                            conflicts = True
+                    if len(rows) < batch_size:
+                        break
+
+            # 3) jobs.result URL fields (dry-run rebind plans, icon URLs, ...)
+            last_id = None
+            while True:
+                async with conn.transaction():
+                    rows = await conn.fetch(
+                        """
+                            SELECT id::text AS id, result
+                            FROM jobs
+                            WHERE result IS NOT NULL
+                              AND result::text ~ $1
+                              AND ($2::uuid IS NULL OR id > $2::uuid)
+                            ORDER BY id
+                            LIMIT $3
+                            """,
+                        _PLAINTEXT_URL_JSON_PATTERN,
+                        last_id,
+                        batch_size,
+                    )
+                    if not rows:
+                        break
+                    last_id = rows[-1]["id"]
+                    pending_results = []
+                    for row in rows:
+                        result = row["result"]
+                        updated_result = encrypt_job_result(row["id"], result)
+                        if updated_result != result:
+                            pending_results.append(
+                                (
+                                    row["id"],
+                                    json.dumps(result),
+                                    json.dumps(updated_result),
+                                )
+                            )
+                    if pending_results:
+                        updated = await conn.execute(
+                            """
+                                UPDATE jobs j
+                                SET result = v.result::jsonb
+                                FROM unnest($1::uuid[], $2::text[], $3::text[])
+                                     AS v(id, old_result, result)
+                                WHERE j.id = v.id AND j.result = v.old_result::jsonb
+                                """,
+                            [item[0] for item in pending_results],
+                            [item[1] for item in pending_results],
+                            [item[2] for item in pending_results],
+                        )
+                        changed = _updated_rows(updated, len(pending_results))
+                        counts["job_result_urls"] += changed
+                        if changed < len(pending_results):
+                            conflicts = True
+                    if len(rows) < batch_size:
+                        break
+
+            if conflicts:
+                logger.warning(
+                    "Source URL backfill skipped concurrently modified rows; "
+                    "not marking complete so a later run can retry"
                 )
-                counts["job_result_urls"] += _updated_rows(updated, len(pending_results))
-            if len(rows) < batch_size:
-                break
+            else:
+                async with conn.transaction():
+                    await _mark_backfill_complete(conn)
+        finally:
+            try:
+                await conn.execute("SELECT pg_advisory_unlock($1)", BACKFILL_LOCK_KEY)
+            except Exception:
+                logger.exception("Failed to release source URL backfill advisory lock")
+                terminate = getattr(conn, "terminate", None)
+                if callable(terminate):
+                    try:
+                        terminate()
+                    except Exception:
+                        logger.exception("Failed to terminate backfill connection")
 
     if any(counts.values()):
         logger.info(

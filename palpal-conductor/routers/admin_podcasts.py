@@ -21,6 +21,7 @@ from helpers import (
     _normalize_youtube_url,
     _transaction,
 )
+from redaction import redact_text_urls
 from schemas import (
     PodcastCreateRequest,
     PodcastOrderRequest,
@@ -105,6 +106,8 @@ async def admin_list_podcasts():
             f if isinstance(f, dict) else (json.loads(f) if isinstance(f, str) else {})
         )
         entry["last_discover_at"] = _iso(entry.get("last_discover_at"))
+        if isinstance(entry.get("last_discover_error"), str):
+            entry["last_discover_error"] = redact_text_urls(entry["last_discover_error"])
         pid = entry.pop("podcast_id")
         if pid in pods:
             pods[pid]["sources"].append(entry)
@@ -236,7 +239,7 @@ async def create_source(
     body: SourceCreateRequest = Body(...),
 ):
     """Add a source to a podcast."""
-    filters = body.filters
+    filters = body.filters.model_dump(exclude_defaults=True)
     site = body.site
     try:
         url = await validate_source_url(site, body.url)
@@ -275,7 +278,7 @@ async def create_source(
 )
 async def update_source(source_id: UUIDPath, body: SourceUpdateRequest):
     """Update a source."""
-    filters = body.filters
+    filters = body.filters.model_dump(exclude_defaults=True)
     site = body.site
     try:
         url = await validate_source_url(site, body.url)

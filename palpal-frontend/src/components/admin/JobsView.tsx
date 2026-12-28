@@ -361,6 +361,7 @@ export default function JobsView({
                       q: historyFilters.q,
                     })}`,
                     '_blank',
+                    'noopener,noreferrer',
                   )
                 }
               >

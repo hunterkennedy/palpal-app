@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
       headers: fresh
         ? { 'Cache-Control': 'no-store' }
         : {
-            'Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=86400',
+            'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=3600',
           },
     });
   } catch {

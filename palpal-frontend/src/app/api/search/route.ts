@@ -99,7 +99,7 @@ export async function GET(request: NextRequest) {
       page_size: limit,
       date_from,
       date_to,
-    }, ip);
+    });
 
     // Normalize to the shape page.tsx already expects
     return NextResponse.json(
@@ -111,7 +111,9 @@ export async function GET(request: NextRequest) {
       },
       {
         headers: {
-          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=86400',
+          // On-demand revalidation cannot purge external CDNs; keep residual
+          // stale-while-revalidate bounded.
+          'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
           'Content-Type': 'application/json',
           ...buildCorsHeaders(request.headers.get('origin'), 'GET, OPTIONS', 'Content-Type, X-Requested-With'),
         },

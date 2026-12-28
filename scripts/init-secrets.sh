@@ -42,9 +42,9 @@ Notes:
   - DATABASE_URL and MIGRATION_DATABASE_URL secret files are generated from the
     app/owner credentials (the runtime app role vs the migration owner role),
     not copied from .env.
-  - ADMIN_PASSWORD_HASH is copied when provided; if only ADMIN_PASSWORD is
-    provided, a scrypt hash is derived from it (and the plaintext fallback
-    file is kept for the current frontend image).
+  - ADMIN_PASSWORD_HASH is copied when provided. If only ADMIN_PASSWORD is
+    provided, a scrypt hash is derived from it with node and stored in
+    secrets/admin_password_hash; the plaintext is never stored as a secret file.
 EOF
 }
 
@@ -247,29 +247,33 @@ build_dsn() {
 
 derive_admin_password_hash() {
   local password="$1"
-  if ! command -v python3 >/dev/null 2>&1; then
+  if ! command -v node >/dev/null 2>&1; then
     return 1
   fi
-  printf '%s' "$password" | python3 -c '
-import base64
-import hashlib
-import os
-import sys
-import unicodedata
-
-password = unicodedata.normalize("NFKC", sys.stdin.read())
-salt = os.urandom(16)
-derived = hashlib.scrypt(
-    password.encode("utf-8"),
-    salt=salt,
-    n=16384,
-    r=8,
-    p=1,
-    dklen=64,
-    maxmem=256 * 1024 * 1024,
-)
-b64 = lambda data: base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
-sys.stdout.write(f"scrypt:16384:8:1:{b64(salt)}:{b64(derived)}")
+  printf '%s' "$password" | node -e '
+const { randomBytes, scryptSync } = require("node:crypto");
+const N = 16384;
+const R = 8;
+const P = 1;
+const KEY_LENGTH = 64;
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  input += chunk;
+});
+process.stdin.on("end", () => {
+  const salt = randomBytes(16);
+  const hash = scryptSync(input.normalize("NFKC"), salt, KEY_LENGTH, {
+    N,
+    r: R,
+    p: P,
+    maxmem: 256 * 1024 * 1024,
+  });
+  const b64u = (value) => value.toString("base64url");
+  process.stdout.write(
+    `scrypt:${N}:${R}:${P}:${b64u(salt)}:${b64u(hash)}`,
+  );
+});
 '
 }
 
@@ -292,10 +296,16 @@ blurb_api_key="$(resolve_primary_secret blurb_api_key BLURB_API_KEY generate)"
 jwt_secret="$(resolve_primary_secret jwt_secret JWT_SECRET generate)"
 source_url_encryption_key="$(resolve_primary_secret source_url_encryption_key SOURCE_URL_ENCRYPTION_KEY generate)"
 admin_password_hash="$(resolve_primary_secret admin_password_hash ADMIN_PASSWORD_HASH copy)"
-admin_password="$(resolve_primary_secret admin_password ADMIN_PASSWORD copy)"
-if [[ -z "$admin_password_hash" && -n "$admin_password" ]]; then
-  admin_password_hash="$(derive_admin_password_hash "$admin_password" || true)"
+if [[ -z "$admin_password_hash" ]]; then
+  admin_password_bootstrap="$(source_value ADMIN_PASSWORD)"
+  if is_usable_secret "$admin_password_bootstrap"; then
+    admin_password_hash="$(derive_admin_password_hash "$admin_password_bootstrap" || true)"
+    if [[ -z "$admin_password_hash" ]]; then
+      echo "Error: could not derive ADMIN_PASSWORD_HASH from ADMIN_PASSWORD (node is required)." >&2
+    fi
+  fi
 fi
+unset admin_password_bootstrap
 
 b2_endpoint_url="$(existing_file_value b2_endpoint_url)"
 if [[ -z "$b2_endpoint_url" ]]; then
@@ -313,7 +323,6 @@ write_secret_file blurb_api_key "$blurb_api_key"
 write_secret_file jwt_secret "$jwt_secret"
 write_secret_file source_url_encryption_key "$source_url_encryption_key"
 write_secret_file admin_password_hash "$admin_password_hash"
-write_secret_file admin_password "$admin_password"
 write_secret_file b2_endpoint_url "$b2_endpoint_url"
 write_secret_file b2_key_id "$b2_key_id"
 write_secret_file b2_app_key "$b2_app_key"
@@ -338,9 +347,24 @@ fi
 write_secret_file database_url "$database_url"
 write_secret_file migration_database_url "$migration_database_url"
 
-if [[ -z "$admin_password_hash" && -z "$admin_password" ]]; then
-  echo "Warning: ADMIN_PASSWORD_HASH/ADMIN_PASSWORD not set; admin login will fail until one is configured and init-secrets.sh is rerun." >&2
+if [[ -z "$admin_password_hash" ]]; then
+  echo "Warning: no usable ADMIN_PASSWORD_HASH or ADMIN_PASSWORD provided; secrets/admin_password_hash is empty and admin login will fail until you set ADMIN_PASSWORD_HASH (or ADMIN_PASSWORD) and rerun init-secrets.sh." >&2
 fi
+
+obsolete_admin_password="$SECRETS_DIR/admin_password"
+if [[ -e "$obsolete_admin_password" || -L "$obsolete_admin_password" ]]; then
+  if [[ ! -s "$obsolete_admin_password" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      echo "would remove obsolete empty secrets/admin_password"
+    else
+      rm -f -- "$obsolete_admin_password"
+      echo "removed obsolete empty secrets/admin_password"
+    fi
+  else
+    echo "Warning: secrets/admin_password is obsolete (plaintext fallback removed) and unused; delete it after verifying ADMIN_PASSWORD_HASH login." >&2
+  fi
+fi
+
 if [[ -z "$b2_key_id" || -z "$b2_app_key" || -z "$b2_bucket" ]]; then
   echo "Note: B2 credentials are not configured; set B2_DISABLED=true for local/testing or populate B2_* and rerun." >&2
 fi

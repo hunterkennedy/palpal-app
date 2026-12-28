@@ -6,6 +6,7 @@ import { checkRateLimit, getClientIp } from '@/lib/validation';
 import { readBodyWithLimit } from '@/lib/body';
 import { scheduleAfterResponse } from '@/lib/after';
 import { getSecret } from '@/lib/serverSecrets';
+import { isSameOriginAnalyticsRequest } from '@/lib/sameOrigin';
 
 const CONDUCTOR_URL = process.env.CONDUCTOR_URL;
 
@@ -23,27 +24,11 @@ function noContent(): NextResponse {
   });
 }
 
-function isSameOrigin(request: NextRequest): boolean {
-  const origin = request.headers.get('origin');
-  if (origin) {
-    try {
-      if (new URL(origin).host !== request.headers.get('host')) return false;
-    } catch {
-      return false;
-    }
-  }
-
-  const fetchSite = request.headers.get('sec-fetch-site');
-  if (fetchSite && fetchSite !== 'same-origin') return false;
-
-  return Boolean(origin) || fetchSite === 'same-origin';
-}
-
 export async function POST(request: NextRequest) {
   if (
     request.headers.get('sec-gpc') === '1' ||
     request.headers.get('dnt') === '1' ||
-    !isSameOrigin(request)
+    !isSameOriginAnalyticsRequest(request)
   ) {
     return noContent();
   }

@@ -14,11 +14,25 @@ def _sha256(text: str) -> str:
 class FakeMigrationConn:
     """Asyncpg-like connection that records migration runner operations."""
 
-    def __init__(self, applied_rows=None, cancel_marker=None):
+    def __init__(
+        self,
+        applied_rows=None,
+        cancel_marker=None,
+        *,
+        current_user=None,
+        role_exists=False,
+        admin_audit_exists=False,
+        lock_error=None,
+    ):
         self.applied_rows = list(applied_rows or [])
         self.cancel_marker = cancel_marker
+        self.current_user = current_user
+        self.role_exists = role_exists
+        self.admin_audit_exists = admin_audit_exists
+        self.lock_error = lock_error
         self.execute_calls = []
         self.fetch_calls = []
+        self.fetchval_calls = []
         self.lock_calls = []
         self.unlock_calls = []
         self.terminated = False
@@ -27,6 +41,8 @@ class FakeMigrationConn:
         self.execute_calls.append((sql, args))
         if "pg_advisory_lock" in sql:
             self.lock_calls.append(args)
+            if self.lock_error is not None:
+                raise self.lock_error
             return "SELECT 1"
         if "pg_advisory_unlock" in sql:
             self.unlock_calls.append(args)
@@ -40,6 +56,16 @@ class FakeMigrationConn:
         if "FROM schema_migrations" in sql:
             return [dict(row) for row in self.applied_rows]
         return []
+
+    async def fetchval(self, sql, *args):
+        self.fetchval_calls.append((sql, args))
+        if "current_user" in sql:
+            return self.current_user
+        if "FROM pg_roles" in sql:
+            return 1 if self.role_exists else None
+        if "to_regclass" in sql:
+            return "admin_audit" if self.admin_audit_exists else None
+        return None
 
     @asynccontextmanager
     async def transaction(self):
@@ -87,6 +113,9 @@ def _applied_sql_calls(conn):
     control_fragments = (
         "pg_advisory_lock",
         "pg_advisory_unlock",
+        "set_config",
+        "REVOKE ",
+        "GRANT ",
         "CREATE TABLE IF NOT EXISTS schema_migrations",
         "ALTER TABLE schema_migrations",
         "INSERT INTO schema_migrations",
@@ -109,14 +138,17 @@ async def test_advisory_lock_is_acquired_and_released_with_fixed_key(monkeypatch
     assert conn.lock_calls == [(db_migrations.MIGRATION_LOCK_KEY,)]
     assert conn.unlock_calls == [(db_migrations.MIGRATION_LOCK_KEY,)]
     assert isinstance(db_migrations.MIGRATION_LOCK_KEY, int)
-    # Lock must be acquired before any migration work, unlock after it.
+    # Lock must be acquired before any migration work (after only the bounded
+    # wait statement_timeout setup), unlock after it.
     lock_index = next(
         i for i, (sql, _) in enumerate(conn.execute_calls) if "pg_advisory_lock" in sql
     )
     unlock_index = next(
         i for i, (sql, _) in enumerate(conn.execute_calls) if "pg_advisory_unlock" in sql
     )
-    assert lock_index == 0
+    assert lock_index >= 0
+    assert all("set_config" in sql for sql, _ in conn.execute_calls[:lock_index])
+    assert lock_index < unlock_index
     assert unlock_index == len(conn.execute_calls) - 1
 
 
@@ -239,3 +271,111 @@ async def test_connection_terminated_if_unlock_fails(monkeypatch, tmp_path):
 
     assert conn.unlock_calls == [(db_migrations.MIGRATION_LOCK_KEY,)]
     assert conn.terminated
+
+
+@pytest.mark.asyncio
+async def test_hardens_app_role_privileges_after_migrations(monkeypatch, tmp_path):
+    monkeypatch.setenv("PALPAL_APP_USER", "palpal_app")
+    conn = FakeMigrationConn(
+        current_user="palpal",
+        role_exists=True,
+        admin_audit_exists=True,
+    )
+    _setup(monkeypatch, tmp_path, {"001_init.sql": "SELECT 1;"}, conn)
+
+    await db_migrations.run_migrations()
+
+    sqls = [sql for sql, _ in conn.execute_calls]
+    assert any(
+        "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE schema_migrations "
+        'FROM "palpal_app"' in sql
+        for sql in sqls
+    )
+    assert any('GRANT SELECT ON TABLE schema_migrations TO "palpal_app"' in sql for sql in sqls)
+    assert any(
+        'REVOKE DELETE, TRUNCATE ON TABLE admin_audit FROM "palpal_app"' in sql for sql in sqls
+    )
+    assert any(
+        'GRANT SELECT, INSERT, UPDATE ON TABLE admin_audit TO "palpal_app"' in sql for sql in sqls
+    )
+    # Hardening runs before the advisory lock is released.
+    unlock_index = next(i for i, sql in enumerate(sqls) if "pg_advisory_unlock" in sql)
+    assert unlock_index == len(sqls) - 1
+    assert all("REVOKE" not in sql and "GRANT" not in sql for sql in sqls[unlock_index:])
+
+
+@pytest.mark.asyncio
+async def test_hardening_skips_when_app_user_is_owner_or_missing(monkeypatch, tmp_path):
+    monkeypatch.setenv("PALPAL_APP_USER", "palpal_app")
+
+    dir_a = tmp_path / "a"
+    dir_a.mkdir()
+    same_owner = FakeMigrationConn(current_user="palpal_app", role_exists=True)
+    _setup(monkeypatch, dir_a, {"001_init.sql": "SELECT 1;"}, same_owner)
+    await db_migrations.run_migrations()
+    assert not any("REVOKE" in sql for sql, _ in same_owner.execute_calls)
+
+    dir_b = tmp_path / "b"
+    dir_b.mkdir()
+    missing_role = FakeMigrationConn(current_user="palpal", role_exists=False)
+    _setup(monkeypatch, dir_b, {"001_init.sql": "SELECT 1;"}, missing_role)
+    await db_migrations.run_migrations()
+    assert not any("REVOKE" in sql for sql, _ in missing_role.execute_calls)
+
+
+@pytest.mark.asyncio
+async def test_hardening_only_touches_admin_audit_when_table_exists(monkeypatch, tmp_path):
+    monkeypatch.setenv("PALPAL_APP_USER", "palpal_app")
+    conn = FakeMigrationConn(current_user="palpal", role_exists=True, admin_audit_exists=False)
+    _setup(monkeypatch, tmp_path, {"001_init.sql": "SELECT 1;"}, conn)
+
+    await db_migrations.run_migrations()
+
+    sqls = [sql for sql, _ in conn.execute_calls]
+    assert any("schema_migrations" in sql and "REVOKE" in sql for sql in sqls)
+    assert not any("admin_audit" in sql for sql in sqls)
+
+
+@pytest.mark.asyncio
+async def test_migration_lock_wait_is_bounded_and_times_out_clearly(monkeypatch, tmp_path):
+    import asyncpg
+
+    monkeypatch.setenv("MIGRATION_LOCK_TIMEOUT_SECONDS", "0.05")
+    conn = FakeMigrationConn(
+        lock_error=asyncpg.exceptions.QueryCanceledError(
+            "canceling statement due to statement timeout"
+        )
+    )
+    _setup(monkeypatch, tmp_path, {"001_init.sql": "SELECT 1;"}, conn)
+
+    with pytest.raises(db_migrations.MigrationLockTimeoutError, match="Timed out after 0.05s"):
+        await db_migrations.run_migrations()
+
+    assert conn.terminated is True
+    assert conn.unlock_calls == []
+    # Bounded statement_timeout was set for the lock wait (0.05s = 50ms).
+    assert any("set_config" in sql and args == ("50",) for sql, args in conn.execute_calls)
+
+
+@pytest.mark.asyncio
+async def test_migration_statement_timeout_reset_before_migrations(monkeypatch, tmp_path):
+    conn = FakeMigrationConn()
+    _setup(monkeypatch, tmp_path, {"001_init.sql": "SELECT 1;"}, conn)
+
+    await db_migrations.run_migrations()
+
+    set_configs = [
+        (sql, args) for sql, args in conn.execute_calls if "set_config('statement_timeout'" in sql
+    ]
+    assert [args for _, args in set_configs] == [("30000",), ()]
+    assert "'0'" in set_configs[1][0]
+    lock_index = next(
+        i for i, (sql, _) in enumerate(conn.execute_calls) if "pg_advisory_lock" in sql
+    )
+    reset_index = next(
+        i
+        for i, (sql, _args) in enumerate(conn.execute_calls)
+        if "set_config('statement_timeout'" in sql and "'0'" in sql
+    )
+    migration_index = next(i for i, (sql, _) in enumerate(conn.execute_calls) if sql == "SELECT 1;")
+    assert lock_index < reset_index < migration_index

@@ -416,10 +416,26 @@ export default function SearchPage() {
         error.status = response.status;
         throw error;
       }
-      const results = await response.json();
+      const rawResults: unknown = await response.json();
       if (requestId !== requestIdRef.current) return;
+      if (
+        !rawResults ||
+        typeof rawResults !== 'object' ||
+        !Array.isArray((rawResults as { hits?: unknown }).hits) ||
+        !(rawResults as { hits: unknown[] }).hits.every(
+          (hit) => hit !== null && typeof hit === 'object',
+        )
+      ) {
+        throw new Error('Invalid search response');
+      }
+      const results = rawResults as {
+        hits: SearchHit[];
+        estimatedTotalHits?: unknown;
+        correctedQuery?: string | null;
+        relaxed?: unknown;
+      };
 
-      const hits = results.hits as SearchHit[];
+      const hits = results.hits;
       const total = Number(results.estimatedTotalHits) || 0;
       if (append) {
         setSearchResults(prev => [...prev, ...hits]);

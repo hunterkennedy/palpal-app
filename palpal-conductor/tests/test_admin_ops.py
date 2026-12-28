@@ -513,7 +513,7 @@ async def test_admin_podcast_and_source_crud(monkeypatch, auth_headers, set_pool
                 "site": "youtube",
                 "url": "https://youtu.be/abc123?list=PL99",
                 "enabled": True,
-                "filters": {"max_new": 1},
+                "filters": {"title_exclude": ["trailer"]},
             },
             headers=auth_headers,
         )

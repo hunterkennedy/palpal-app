@@ -68,6 +68,16 @@ export function resetAdminRateLimit(key: string): void {
   buckets.delete(key);
 }
 
+export function peekAdminRateLimit(key: string): Bucket | undefined {
+  const bucket = buckets.get(key);
+  if (!bucket) return undefined;
+  if (bucket.resetAt <= Date.now()) {
+    buckets.delete(key);
+    return undefined;
+  }
+  return { ...bucket };
+}
+
 export function rateLimitHeaders(result: RateLimitResult): Record<string, string> {
   return {
     'X-RateLimit-Limit': String(result.limit),

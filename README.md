@@ -42,7 +42,7 @@ Everything in the pipeline is automatic once configured. Conductor enqueues a `d
 ## Prerequisites
 
 - **Podman + a Compose provider** (Docker + Docker Compose works too)
-- **[blurb](https://github.com/hunterkennedy/blurb)** running somewhere with a GPU. Blurb connects *outbound* to the worker gateway to claim jobs — no inbound ports or firewall rules needed on the blurb side. Configure blurb with `WEB_URL` pointing at your worker gateway (or its public `/api/worker/*` route) and the same `BLURB_API_KEY` set on conductor, the worker gateway, and blurb. Your YouTube/Patreon cookies are configured on blurb, not here — see blurb's README.
+- **[blurb](https://github.com/hunterkennedy/blurb)** running somewhere with a GPU. Blurb connects *outbound* to the worker gateway to claim jobs — no inbound ports or firewall rules needed on the blurb side. Configure blurb with `WEB_URL` pointing at your worker gateway (or its public `/api/worker/*` route) and the same `BLURB_API_KEY` on conductor and blurb. Blurb sends it as the `X-API-Key` header (it already does); the worker gateway does not hold the key and forwards the header to conductor, which verifies it. Your YouTube/Patreon cookies are configured on blurb, not here — see blurb's README.
 
 ### Installing Podman
 
@@ -71,11 +71,11 @@ Verify with `podman info`. Everything below uses `podman compose`; substitute `d
 ```bash
 cp .env.example .env
 # Edit .env for non-secret settings (ports, URLs, POSTGRES_USER/DB, admin hash
-# or password, B2_DISABLED/B2_*). Secret values can be left blank to generate.
+# or bootstrap password, B2_DISABLED/B2_*). Secret values can be left blank to generate.
 scripts/init-secrets.sh
 ```
 
-`scripts/init-secrets.sh` creates the gitignored `secrets/` directory (mode `0700`) with mode-`0600` secret files, copying usable values from `.env` or generating missing random secrets with `openssl rand -hex 32`. It is safe to rerun: existing non-empty secret files are kept. Never commit `secrets/` — it is ignored by `.gitignore`.
+`scripts/init-secrets.sh` creates the gitignored `secrets/` directory (mode `0700`) with mode-`0600` secret files, copying usable values from `.env` or generating missing random secrets with `openssl rand -hex 32`. It is safe to rerun: existing non-empty secret files are kept. Admin auth is hash-only: `secrets/admin_password_hash` is copied from `ADMIN_PASSWORD_HASH`, or derived from a bootstrap `ADMIN_PASSWORD` with `node` (scrypt); the plaintext is never written to `secrets/`. Never commit `secrets/` — it is ignored by `.gitignore`. Leave secret bootstrap values blank in `.env` when possible and manage `secrets/` files directly; if you do put bootstrap values in `.env`, clear them after `init-secrets.sh` has populated `secrets/` (see "Secrets rotation and scrubbing").
 
 Compose mounts those files at `/run/secrets/<name>` and passes `*_FILE` environment variables instead of secret values. The conductor/frontend env resolvers prefer `*_FILE` and fall back to the legacy plain env name for backwards compatibility. Both services refuse to start if required secrets (including file-backed ones) are missing, unreadable, empty, too short, or still example placeholders.
 
@@ -86,18 +86,17 @@ Compose mounts those files at `/run/secrets/<name>` and passes `*_FILE` environm
 | `database_url` | derived | Runtime DSN for the app role (never hand-edit; generated from the app credentials) |
 | `migration_database_url` | derived | Owner DSN used only by the schema migration runner (generated from `POSTGRES_USER`/`POSTGRES_PASSWORD`) |
 | `conductor_admin_key` | `CONDUCTOR_ADMIN_KEY` (generated if blank) | Secret for the conductor admin API (≥16 chars) |
-| `blurb_api_key` | `BLURB_API_KEY` (generated if blank) | Shared worker secret used by conductor, the worker gateway, and blurb (≥16 chars) — set the same value in your blurb config. The frontend container does not receive it. |
+| `blurb_api_key` | `BLURB_API_KEY` (generated if blank) | Shared worker secret used by conductor and blurb (≥16 chars) — set the same value in your blurb config. It is mounted only into conductor (not the frontend or worker gateway); blurb sends it as `X-API-Key`, and the gateway forwards the header for conductor to verify. |
 | `jwt_secret` | `JWT_SECRET` (generated if blank) | Secret used to sign admin session cookies (≥32 chars) — rotating it logs everyone out |
 | `source_url_encryption_key` | `SOURCE_URL_ENCRYPTION_KEY` (generated if blank) | AES-256-GCM key (32 bytes as 64 hex chars or base64/urlsafe-base64) used to encrypt private feed/source URLs at rest. **Keep it backed up:** losing or changing it without re-encryption makes existing stored URLs unreadable |
-| `admin_password_hash` | `ADMIN_PASSWORD_HASH`, else derived from `ADMIN_PASSWORD` | Preferred: scrypt hash of the admin login password (frontend never needs the plaintext). Generate with `read -rsp "Admin password: " PW; echo; printf '%s' "$PW" \| npm --prefix palpal-frontend run --silent hash-password` |
-| `admin_password` | `ADMIN_PASSWORD` (copied only if provided) | Deprecated plaintext fallback used only if `ADMIN_PASSWORD_HASH` is empty (≥8 chars); remove it once you switch to a hash |
+| `admin_password_hash` | `ADMIN_PASSWORD_HASH`, else derived from bootstrap `ADMIN_PASSWORD` with node | Scrypt hash of the admin login password (format `scrypt:16384:8:1:<salt>:<hash>`). The frontend never needs the plaintext. Generate with `read -rsp "Admin password: " PW; echo; printf '%s' "$PW" \| npm --prefix palpal-frontend run --silent hash-password`. |
 | `b2_endpoint_url`, `b2_key_id`, `b2_app_key`, `b2_bucket` | `B2_*` (copied if set) | Backblaze B2 transcript storage (or set `B2_DISABLED=true` for local/testing) |
 
 Non-secret configuration stays in `.env`: `POSTGRES_USER`, `POSTGRES_DB`, `PALPAL_APP_USER`, `APP_PORT`, `CONDUCTOR_URL`, `CONDUCTOR_PORT`, `WORKER_GATEWAY_PORT`, `TRUSTED_PROXY_HEADER`, `B2_DISABLED`, `GHCR_USER`, `IMAGE_TAG`, and `COMPOSE_FILE` (`docker-compose.yml` by default; set `COMPOSE_FILE=docker-compose.prod.yml` for production or pass `-f`).
 
-Optional `init-secrets.sh` flags: `--env-file PATH`, `--secrets-dir DIR`, `--dry-run`, `--help`. It never prints secret values.
+Optional `init-secrets.sh` flags: `--env-file PATH`, `--secrets-dir DIR`, `--dry-run`, `--help`. It never prints secret values. The obsolete plaintext `secrets/admin_password` fallback is no longer created; if an old file exists it is warned about (and an empty stale file is removed).
 
-> **Container secret permissions:** the compose files map the invoking user to container uid/gid 1001 via `userns_mode: keep-id:uid=1001,gid=1001` on conductor and frontend so mounted mode-`0600` files are readable by their non-root users. That is the default for rootless Podman (the primary workflow above). On rootful Docker, `keep-id` is not supported: either run the services with the same uid/gid as the host secret owner or use a compose override that mounts/copies the secrets to a readable location for the container user. Postgres and the worker gateway start as root long enough to read their mounted secret files before dropping privileges.
+> **Container secret permissions / rootless Podman vs Docker:** the compose files map the invoking user to container uid/gid 1001 via `userns_mode: keep-id:uid=1001,gid=1001` on conductor and frontend so mounted mode-`0600` files are readable by their non-root users. That works with rootless Podman (the primary workflow above). Docker does not support Podman's `keep-id` mapping (recent Docker may reject the option); on Docker, remove/override `userns_mode` and either run those services with a uid/gid matching the host secret owner or use a compose override that mounts readable secret copies for the container user. Postgres starts its entrypoint as root only to copy/chown the app-role secret to a postgres-owned file (with `cap_drop: ALL` plus minimal `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID` capabilities) before dropping to the `postgres` user. The worker gateway holds no secret files and runs unprivileged as uid `101` with all capabilities dropped.
 
 ---
 
@@ -115,12 +114,16 @@ Four services come up:
 |---|---|---|
 | `postgres` | Database — conductor applies migrations and seed data automatically on startup | `5432` (localhost only) |
 | `palpal-conductor` | Pipeline + worker API | `$CONDUCTOR_PORT` (default `8000`, localhost only) |
-| `palpal-worker-gateway` | Worker-only ingress holding `BLURB_API_KEY`; proxies `/api/worker/*` to conductor | `$WORKER_GATEWAY_PORT` (default `8002`, localhost only) |
-| `palpal-frontend` | Search UI + admin panel (no worker key) | `$APP_PORT` (default `3001`, localhost only) |
+| `palpal-worker-gateway` | Worker-only ingress (holds no worker key); forwards client `X-API-Key` to conductor for verification and proxies `/api/worker/*` | `$WORKER_GATEWAY_PORT` (default `8002`, localhost only) |
+| `palpal-frontend` | Search UI + admin panel (no worker key; admin auth via hash only) | `$APP_PORT` (default `3001`, localhost only) |
 
-Both compose files (`docker-compose.yml` and `docker-compose.prod.yml`) use the same network topology: a `data` bridge network for `postgres` + `palpal-conductor`, and a `web` bridge network for `palpal-conductor` + `palpal-frontend` + `palpal-worker-gateway`. Only conductor is attached to both, so frontend and gateway can resolve `palpal-conductor` but cannot resolve or connect to Postgres. All published ports bind to `127.0.0.1`; in the prod file Postgres has no host port at all. The worker gateway holds `BLURB_API_KEY`; in the compose files its secret file is loaded into the nginx template process at startup, and the frontend loads its secret files into the existing env names until the image's native `*_FILE` support is rebuilt/removed in a follow-up.
+Both compose files (`docker-compose.yml` and `docker-compose.prod.yml`) use the same network topology: a `data` bridge network for `postgres` + `palpal-conductor`, and a `web` bridge network for `palpal-conductor` + `palpal-frontend` + `palpal-worker-gateway`. Only conductor is attached to both, so frontend and gateway can resolve `palpal-conductor` but cannot resolve or connect to Postgres. All published ports bind to `127.0.0.1`; in the prod file Postgres has no host port at all. Only conductor mounts `blurb_api_key`. The worker gateway does not receive the key: it rejects requests without an `X-API-Key` header with `401` and forwards present keys to conductor, which performs the constant-time check. The frontend uses only `ADMIN_PASSWORD_HASH` (`*_FILE` env vars are preferred by its resolvers).
 
-All services run with `no-new-privileges` and explicit memory, CPU, and PID limits (`postgres` 1 GB / 1 CPU / 512 PIDs; `palpal-conductor` and `palpal-frontend` 1 GB / 1 CPU / 256 PIDs; `palpal-worker-gateway` 128 MB / 0.5 CPU / 256 PIDs). Frontend and conductor drop all Linux capabilities. The worker gateway runs with a read-only root filesystem and writable tmpfs mounts for its rendered nginx config, cache, `/run`, and `/tmp`.
+All services run with `no-new-privileges` and explicit memory, CPU, and PID limits (`postgres` 1 GB / 1 CPU / 512 PIDs; `palpal-conductor` and `palpal-frontend` 1 GB / 1 CPU / 256 PIDs; `palpal-worker-gateway` 128 MB / 0.5 CPU / 256 PIDs). Frontend, conductor, and the worker gateway drop all Linux capabilities. The worker gateway uses `nginx-unprivileged` (uid 101), runs with a read-only root filesystem, and has writable tmpfs mounts only for its rendered nginx config, cache, and `/tmp`; it listens on unprivileged port `8080` inside the container. Postgres drops all capabilities except the minimal setup set (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`).
+
+### Container logs
+
+Compose configures Docker's `json-file` driver with `max-size: 10m` and `max-file: 5` (bounded rotation under Docker). Podman ignores the `max-file` option (and Podman's `json-file` driver only bounds a single log file via `max-size`); do not assume five rotated archives exist on Podman. On Podman, use the `journald` log driver (the default on systemd hosts, where `systemd-journald` handles size/rotation according to its own policy) or an external log-rotation policy for `ctr.log`. Verify with `podman info --format '{{.Host.LogDriver}}'`; for example, a compose override can set `logging.driver: journald` per service if you want journald rotation instead of json-file.
 
 Check everything started cleanly:
 
@@ -193,23 +196,38 @@ before they reach Postgres:
 
 ### Worker gateway / blurb routing
 
-The frontend container no longer receives `BLURB_API_KEY` and no longer serves `/api/worker/*`. Instead, `palpal-worker-gateway` (nginx, port `WORKER_GATEWAY_PORT`, default `8002`) is the only public-tier container that holds the worker key, and it proxies only the worker protocol paths to conductor.
+The frontend container does not receive `BLURB_API_KEY` and does not serve `/api/worker/*`. `palpal-worker-gateway` (nginx-unprivileged, port `WORKER_GATEWAY_PORT`, default `8002`) is a path-scoped proxy that holds **no** worker key. It proxies only the worker protocol paths to conductor:
 
-- If blurb reaches the stack directly on a LAN, set its `WEB_URL` to `http://<host>:$WORKER_GATEWAY_PORT`.
-- If you publish palpal through a tunnel/reverse proxy, route only the `/api/worker/*` path to `127.0.0.1:$WORKER_GATEWAY_PORT` (keep everything else pointed at the frontend port). Existing blurb URLs that end in `/api/worker/...` continue to work unchanged.
+- Requests to `/api/worker/*` without an `X-API-Key` header get `401` from the gateway; present keys are forwarded unchanged to conductor, which compares them in constant time against `BLURB_API_KEY` and returns `401` for wrong keys.
+- Allowed paths are `jobs/next`, `heartbeat`, and UUID-scoped `jobs/<uuid>/{complete,fail,progress}`; everything else returns `404` (non-GET/POST returns `405`). The default request body limit is `1m`, raised to `65m` only for the UUID `complete` upload.
+- Blurb must send `X-API-Key` with the same value as `secrets/blurb_api_key` (blurb already does). The gateway never reads or injects that secret.
 
-To stop keeping the frontend's plaintext admin password, generate a hash and set `ADMIN_PASSWORD_HASH` in `.env`, remove `ADMIN_PASSWORD`, delete `secrets/admin_password` and `secrets/admin_password_hash`, rerun `scripts/init-secrets.sh`, and recreate the frontend container:
+If blurb reaches the stack directly on a LAN, set its `WEB_URL` to `http://<host>:$WORKER_GATEWAY_PORT`. If you publish palpal through a tunnel/reverse proxy, route only `/api/worker/*` to `127.0.0.1:$WORKER_GATEWAY_PORT` (keep everything else pointed at the frontend port). Existing blurb URLs ending in `/api/worker/...` continue to work. Because the gateway is the public worker entrypoint, still restrict `/api/worker/*` with tunnel/LAN access controls (IP allowlist, mTLS, or an authenticated tunnel) where practical — that is defense in depth on top of the `X-API-Key` check.
+
+### Admin password: hash-only
+
+Compose no longer mounts a plaintext `admin_password` secret. `secrets/admin_password_hash` is the only admin credential file; the frontend fails closed if it is missing, empty, or malformed. `scripts/init-secrets.sh` never creates `secrets/admin_password` and can derive `secrets/admin_password_hash` from a bootstrap `ADMIN_PASSWORD` using `node` (scrypt).
+
+To migrate an existing deployment:
 
 ```bash
 read -rsp "Admin password: " PW; echo
 printf '%s' "$PW" | npm --prefix palpal-frontend run --silent hash-password
+# Put the resulting scrypt:... line in ADMIN_PASSWORD_HASH in .env (or write
+# it directly to secrets/admin_password_hash), remove ADMIN_PASSWORD from .env,
+# and remove any stale plaintext secret file:
+rm -f secrets/admin_password secrets/admin_password_hash
+scripts/init-secrets.sh
+podman compose up -d --force-recreate palpal-frontend
 ```
+
+If you edit `.env` after the secret file already exists, delete or update `secrets/admin_password_hash` before rerunning `init-secrets.sh` (existing non-empty secret files are kept); alternatively write the hash directly to `secrets/admin_password_hash` with mode `0600`.
 
 ---
 
 ## Admin panel
 
-Open `http://localhost:$APP_PORT/admin` and log in with the admin password (verified against `ADMIN_PASSWORD_HASH`, or the deprecated `ADMIN_PASSWORD` fallback).
+Open `http://localhost:$APP_PORT/admin` and log in with the admin password (verified against `ADMIN_PASSWORD_HASH`).
 
 The admin console is a live console backed by conductor's job queue. It updates
 over a server-sent event stream, so counts, job state, and worker progress move
@@ -263,20 +281,25 @@ For logs:
 podman logs -f palpal-conductor
 ```
 
-### Backups
+### Backups, restore, and key runbook
 
-Backups are gzipped SQL dumps encrypted at rest with AES-256-CBC + PBKDF2 via `openssl`. Generate a key once and keep it safe (offline/managed secret store):
+Backups are gzipped plain-SQL dumps streamed into authenticated encryption (AES-256-GCM via `scripts/backup-crypt.mjs`, Node `crypto`) with no plaintext temp file. The container format starts with magic `PALPALBK1` and consists of 64 KiB encrypted records, each with a fresh 96-bit nonce and 128-bit GCM tag, ending in an authenticated final record; tampering, truncation, reordering, or trailing bytes fail closed. `backup-db.sh` requires the key file to be mode `600` or `400`, requires the backup directory to be owned by the current user and not group/world writable, writes through an exclusive mode-`0600` temp file, and honors `CONTAINER_RUNTIME` (default `podman`).
+
+Generate a 32-byte key once, store it **separately** from the encrypted backups (offline/managed secret store), and keep a copy you can restore from:
 
 ```bash
 install -d -m 700 "${XDG_CONFIG_HOME:-$HOME/.config}/palpal"
 (umask 077; openssl rand -hex 32 > "${XDG_CONFIG_HOME:-$HOME/.config}/palpal/backup.key")
+chmod 400 "${XDG_CONFIG_HOME:-$HOME/.config}/palpal/backup.key"
 ```
+
+The key file may be 64 hex characters or a base64/base64url encoding of exactly 32 bytes. If the key is lost, existing backups cannot be decrypted; if it is stolen alongside the backups, confidentiality is lost. Back up the key to a separate secure location (for example a password manager or offline copy), never commit it or upload it to the same remote as the backups.
 
 Create/encrypt a backup:
 
 ```bash
 scripts/backup-db.sh
-# Write somewhere else:
+# Write somewhere else (owned by you, not group/world writable):
 BACKUP_DIR=/mnt/backups scripts/backup-db.sh
 # Optional offsite upload via rclone (must be installed/configured):
 BACKUP_REMOTE=b2:palpal-backups scripts/backup-db.sh
@@ -284,19 +307,27 @@ BACKUP_REMOTE=b2:palpal-backups scripts/backup-db.sh
 BACKUP_KEEP_DAYS=30 scripts/backup-db.sh
 # Show the planned output path without dumping:
 scripts/backup-db.sh --dry-run
+# Docker instead of Podman:
+CONTAINER_RUNTIME=docker scripts/backup-db.sh
 ```
 
-Outputs are `${BACKUP_DIR}/palpal-db-<UTC>.sql.gz.enc` (default `${XDG_DATA_HOME:-$HOME/.local/share}/palpal-backups`, mode `0600`, never inside the repo). The script runs `pg_dump` via `podman exec` as the container's Postgres user over the local socket, so it does not read or print database passwords; override the container with `POSTGRES_CONTAINER` or key path with `BACKUP_ENCRYPTION_KEY_FILE`. Schedule it with cron/systemd and point `BACKUP_REMOTE` or a separate tool at an offsite destination.
+Outputs are `${BACKUP_DIR}/palpal-db-<UTC>.sql.gz.enc` (default `${XDG_DATA_HOME:-$HOME/.local/share}/palpal-backups`, mode `0600`, never inside the repo). The script runs `pg_dump` via `podman exec` as the container's Postgres user over the local socket, so it does not read or print database passwords; override the container with `POSTGRES_CONTAINER` or key path with `BACKUP_ENCRYPTION_KEY_FILE`. Schedule it with cron/systemd and point `BACKUP_REMOTE` or a separate tool at an offsite destination. `scripts/backup-crypt.mjs` also accepts `encrypt`, `decrypt`, and `verify` directly for custom pipelines (wrong key or tampered input exits non-zero).
 
-Restore into a database (use a disposable name to verify, or the real DB for disaster recovery):
+Restore requires an explicit `--database` name matching `^[A-Za-z_][A-Za-z0-9_]{0,62}$` (reserved names such as `postgres` and `template*` are refused). The backup is fully authenticated and gzip-validated before the target database is created or modified; restore streams `decrypt | gunzip | psql --single-transaction` (no plaintext temp file). A non-empty target database is refused unless `--force` is passed.
 
 ```bash
 scripts/restore-db.sh --database palpal_restored --create palpal-db-<UTC>.sql.gz.enc
-# Verify the whole encrypted backup + restore path against a disposable DB:
+# Restore over an existing non-empty target (rolls back on error):
+scripts/restore-db.sh --database palpal --force palpal-db-<UTC>.sql.gz.enc
+# Docker instead of Podman:
+CONTAINER_RUNTIME=docker scripts/restore-db.sh --database palpal_restored --create palpal-db-<UTC>.sql.gz.enc
+# Verify backup/restore + non-empty refusal + tamper rejection against disposable DBs:
 scripts/test-backup-restore.sh
 ```
 
-Restoring into an existing database overwrites/merges objects — take a fresh backup and stop writes first for real recoveries.
+Restoring into an existing database overwrites/merges objects — take a fresh backup and stop writes first for real recoveries. Because dumps use `--no-owner --no-acl`, objects in a restored database are owned by the restoring role after `--create`; rerun `scripts/init-db-roles.sh` after restoring into a new/recreated database to recreate the least-privilege app role, grants, and default privileges and to rewrite `secrets/database_url`/`secrets/migration_database_url`, then recreate conductor. Do not point conductor at a restored database with stale role passwords or missing default privileges.
+
+**Key rotation:** generate a new key file with mode `400`/`600`, switch `BACKUP_ENCRYPTION_KEY_FILE` (or replace the default key) for new backups, and keep the previous key until every backup you still retain with the old key has expired or been decrypted and re-encrypted. Run `scripts/test-backup-restore.sh` with the new key after rotating, and remember an offsite copy of the old key alone cannot decrypt new backups (and vice versa).
 
 ### Common failure patterns
 
@@ -318,10 +349,43 @@ git pull
 scripts/init-secrets.sh                 # keep existing secrets, create any new files
 scripts/init-db-roles.sh                # after upgrades that change DB role grants
 podman compose up -d --build
-# Production: COMPOSE_FILE=docker-compose.prod.yml podman compose up -d (or -f ...)
+# Production: COMPOSE_FILE=docker-compose.prod.yml podman compose up -d (or use deploy-prod.sh below)
 ```
 
-If you changed the admin password, `JWT_SECRET`, or another bootstrap secret in `.env`, remove/rotate the corresponding file in `secrets/` (or edit it) and rerun `scripts/init-secrets.sh`; to rotate the app role password run `scripts/init-db-roles.sh` (it updates both DSN secret files). Rotating `JWT_SECRET` logs everyone out. Rotating `SOURCE_URL_ENCRYPTION_KEY` requires re-encrypting existing `sources`/`jobs` URL ciphertext with the old+new keys first (see the encryption section above). Never commit `secrets/`.
+### Production deployment
+
+Build/push and deploy are separate so production runs an explicit immutable release:
+
+```bash
+# Build and push both images (refuses a dirty tracked git worktree; ALLOW_DIRTY=1 overrides)
+scripts/build-push.sh 1.2.3
+# Deploy prod compose (IMAGE_TAG must be an explicit semver release; empty/latest rejected)
+IMAGE_TAG=1.2.3 scripts/deploy-prod.sh
+# Docker instead of Podman (or override the full compose command):
+CONTAINER_RUNTIME=docker IMAGE_TAG=1.2.3 scripts/deploy-prod.sh
+COMPOSE="docker compose" IMAGE_TAG=1.2.3 scripts/deploy-prod.sh
+```
+
+`deploy-prod.sh` runs `<compose> -f docker-compose.prod.yml up -d` from the repo root and requires `./secrets/` to exist (run `scripts/init-secrets.sh` on the host first). Prune old GHCR versions only after confirming the release tag exists on every package; prune fails closed (no deletions) if the requested tag is absent:
+
+```bash
+scripts/prune-ghcr.sh 1.2.3                              # dry run
+scripts/prune-ghcr.sh --apply --yes 1.2.3               # delete older versions
+scripts/prune-ghcr.sh --apply --yes --fallback-newest 1.2.3  # explicit fallback only
+```
+
+### Secrets rotation and scrubbing
+
+`.env` is only a bootstrap input for `scripts/init-secrets.sh`; Compose secrets come from `./secrets/` files mounted at `/run/secrets/*`. The repo ignores both `.env` and `secrets/`. Prefer leaving secret values blank in `.env` and writing/rotating files directly in `secrets/` with mode `0600`; if you fill secret values in `.env`, clear the secret fields after `init-secrets.sh` has populated `secrets/` so only one copy exists, and never commit `.env` or `secrets/`.
+
+To rotate: replace the corresponding mode-`0600` file in `secrets/` (or delete it, update `.env`, and rerun `init-secrets.sh`), then recreate affected containers. Admin login is hash-only (`secrets/admin_password_hash`; no `admin_password` file is used). Changing DB owner/app passwords requires updating the secret files and running `scripts/init-db-roles.sh` (it rewrites both DSN files). Rotating `JWT_SECRET` logs everyone out. Rotating `SOURCE_URL_ENCRYPTION_KEY` requires re-encrypting existing `sources`/`jobs` URL ciphertext with the old+new keys first (see the encryption section above). The backup encryption key is separate: see the backup key runbook above. If a secret is accidentally committed, rotate it first and then scrub git history; `.gitleaks.toml` only allowlists the two historical placeholder commits (`64ec6ba7227835eedac0e45da581d82369f2b679` and `b2d128b0840c2a25fdf125436630a903a363c154`) and no longer allowlists paths, so future `.env.dev` or other files are scanned.
+
+### Supply chain and image pinning
+
+- `docker-compose.yml`, `docker-compose.prod.yml`, and `.github/workflows/security.yml` pin `postgres:16-alpine` by manifest-list digest; the gateway pins `nginx-unprivileged:1.27-alpine` by digest. Re-resolve digests deliberately when upgrading.
+- CI checks out with `persist-credentials: false`, pins GitHub Actions by commit SHA, pins `pip-audit==2.10.1`, audits the installed locked Python environment (`pip-audit` without re-resolving requirements files), audits npm with `npm audit`, and runs a small `scripts/backup-crypt.mjs` roundtrip/tamper test.
+- `scripts/build-push.sh` refuses to build from a dirty tracked git worktree unless `ALLOW_DIRTY=1` is set.
+- **Residual:** built container images are not currently signed/attested (no cosign/Sigstore) and CI does not run an automated container CVE scan (Trivy/Grype) or registry signing policy; dependency audits cover Python/npm only. Add image scanning/signing before treating GHCR pushes as fully verified releases.
 
 ---
 

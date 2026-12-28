@@ -7,14 +7,14 @@ import csv
 import io
 import logging
 from contextlib import asynccontextmanager
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from fastapi.responses import Response
 
 import compat
 import db
 import source_urls
-from redaction import redact_text_urls
+from redaction import redact_deep, redact_text_urls
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +71,10 @@ def _job_payload(row: dict) -> dict:
     for key in ("claimed_at", "created_at", "finished_at", "progress_at"):
         if key in d:
             d[key] = _iso(d.get(key))
-    if isinstance(d.get("error"), str):
-        d["error"] = redact_text_urls(d["error"])
-    d["progress"] = d.get("progress") or {}
+    for key in ("error", "error_message"):
+        if isinstance(d.get(key), str):
+            d[key] = redact_text_urls(d[key])
+    d["progress"] = redact_deep(d.get("progress") or {})
     return d
 
 
@@ -93,7 +94,7 @@ async def _add_job_event(
         """,
         job_id,
         level,
-        stage,
+        redact_text_urls(stage)[:200] if isinstance(stage, str) else stage,
         percent,
         redact_text_urls(message)[:2000],
     )
@@ -166,7 +167,7 @@ async def _record_progress_event(
             created_at = now()
         """,
         job_id,
-        stage,
+        redact_text_urls(stage)[:200] if isinstance(stage, str) else stage,
         percent,
         redact_text_urls(message)[:2000],
     )
@@ -182,13 +183,23 @@ _REDACTED_URL_KEYS = {
 }
 
 
+def _redact_url_value(item):
+    if isinstance(item, str):
+        return "[redacted]"
+    if isinstance(item, list):
+        return [_redact_url_value(sub) for sub in item]
+    if isinstance(item, dict):
+        return _redact_job_urls(item)
+    return item
+
+
 def _redact_job_urls(value):
     """Never send source/feed URLs (which can embed private RSS tokens) to the browser."""
     if isinstance(value, dict):
         cleaned = {}
         for key, item in value.items():
-            if source_urls.is_url_field(key) and isinstance(item, str):
-                cleaned[key] = "[redacted]"
+            if source_urls.is_url_field(key):
+                cleaned[key] = _redact_url_value(item)
             else:
                 cleaned[key] = _redact_job_urls(item)
         return cleaned
@@ -206,7 +217,7 @@ def _normalize_youtube_url(url: str) -> str:
     qs = parse_qs(parsed.query)
     if "list" in qs:
         playlist_id = qs["list"][0]
-        return f"https://www.youtube.com/playlist?list={playlist_id}"
+        return f"https://www.youtube.com/playlist?{urlencode({'list': playlist_id})}"
     return url
 
 

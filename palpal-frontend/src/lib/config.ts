@@ -1,6 +1,7 @@
 import 'server-only';
-import { isValidAdminPasswordHash } from './adminPassword';
+import { getAdminCredentialsFromEnv } from './adminPassword';
 import { resolveSecret } from './serverSecrets';
+import { normalizeTrustedProxyHeader } from './validation';
 
 /**
  * Fail-fast validation for required server-side secrets.
@@ -65,28 +66,22 @@ export function validateRuntimeConfig(env: Record<string, string | undefined> = 
     }
   }
 
-  const hashResolved = resolveSecret('ADMIN_PASSWORD_HASH', env);
-  if (hashResolved && 'error' in hashResolved) {
-    errors.push(hashResolved.error);
-  }
-  const passwordHash = hashResolved && 'value' in hashResolved ? hashResolved.value.trim() : undefined;
-  const plainResolved = resolveSecret('ADMIN_PASSWORD', env);
-  if (plainResolved && 'error' in plainResolved) {
-    errors.push(plainResolved.error);
-  }
-  const password = plainResolved && 'value' in plainResolved ? plainResolved.value : undefined;
-  if (passwordHash) {
-    if (isPlaceholderSecret(passwordHash)) {
-      errors.push('ADMIN_PASSWORD_HASH is still set to an example placeholder');
-    } else if (!isValidAdminPasswordHash(passwordHash)) {
-      errors.push('ADMIN_PASSWORD_HASH is not a valid scrypt hash (generate one with npm run hash-password)');
+  const adminCredentials = getAdminCredentialsFromEnv(env);
+  if (adminCredentials.error) {
+    errors.push(adminCredentials.error);
+  } else if (!adminCredentials.hash) {
+    if (isPlaceholderSecret(adminCredentials.plain)) {
+      errors.push('ADMIN_PASSWORD_HASH is not set (and ADMIN_PASSWORD is missing or an example placeholder)');
+    } else if (adminCredentials.plain!.length < 8) {
+      errors.push('ADMIN_PASSWORD must be at least 8 characters');
     }
-  } else if (hashResolved && 'error' in hashResolved) {
-    // already reported unreadable/empty hash file
-  } else if (isPlaceholderSecret(password)) {
-    errors.push('ADMIN_PASSWORD_HASH is not set (and ADMIN_PASSWORD is missing or an example placeholder)');
-  } else if (password!.length < 8) {
-    errors.push('ADMIN_PASSWORD must be at least 8 characters');
+  }
+
+  const trustedProxyHeader = env.TRUSTED_PROXY_HEADER?.trim();
+  if (trustedProxyHeader && !normalizeTrustedProxyHeader(trustedProxyHeader)) {
+    errors.push(
+      'TRUSTED_PROXY_HEADER must be one of cf-connecting-ip, x-real-ip, x-forwarded-for, or none',
+    );
   }
 
   return errors;
@@ -100,11 +95,8 @@ export function assertRuntimeConfig(env: Record<string, string | undefined> = pr
       `Refusing to start with insecure configuration:\n  - ${errors.join('\n  - ')}`,
     );
   }
-  const hashResolved = resolveSecret('ADMIN_PASSWORD_HASH', env);
-  const plainResolved = resolveSecret('ADMIN_PASSWORD', env);
-  const hasHash = hashResolved && 'value' in hashResolved && hashResolved.value.trim();
-  const hasPlain = plainResolved && 'value' in plainResolved && plainResolved.value;
-  if (!hasHash && hasPlain) {
+  const adminCredentials = getAdminCredentialsFromEnv(env);
+  if (!adminCredentials.error && !adminCredentials.hash && adminCredentials.plain) {
     console.warn(
       'ADMIN_PASSWORD is set in plaintext — prefer ADMIN_PASSWORD_HASH (see npm run hash-password).',
     );

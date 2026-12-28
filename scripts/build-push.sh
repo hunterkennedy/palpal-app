@@ -7,7 +7,16 @@
 # Set PUSH_LATEST=1 to also build and push the mutable :latest tag.
 # Set PRUNE_OLD_IMAGES=1 to prune old GHCR versions after a successful push
 #   (asks for confirmation; set PRUNE_YES=1 to skip the prompt).
+# Set ALLOW_DIRTY=1 to build from a dirty git worktree (refused by default).
 set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "${ALLOW_DIRTY:-0}" != "1" ]; then
+  if ! git -C "${REPO_ROOT}" diff --quiet -- || ! git -C "${REPO_ROOT}" diff --cached --quiet --; then
+    echo "error: git worktree has uncommitted tracked changes; commit them first (or set ALLOW_DIRTY=1 to override)" >&2
+    exit 1
+  fi
+fi
 
 if [ -n "${CONTAINER_ENGINE:-}" ]; then
   ENGINE="${CONTAINER_ENGINE}"
@@ -17,7 +26,6 @@ else
   ENGINE="docker"
 fi
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REGISTRY="ghcr.io/hunterkennedy"
 VERSION_FILE="${REPO_ROOT}/VERSION"
 

@@ -13,6 +13,18 @@ set -euo pipefail
 APP_USER="${PALPAL_APP_USER:-palpal_app}"
 PASSWORD_FILE="${PALPAL_APP_PASSWORD_FILE:-/run/secrets/palpal_app_password}"
 
+if [[ ! "$APP_USER" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+  echo "Error: PALPAL_APP_USER must be a simple SQL identifier" >&2
+  exit 1
+fi
+APP_USER_LC="${APP_USER,,}"
+OWNER_USER="${POSTGRES_USER:-postgres}"
+OWNER_USER_LC="${OWNER_USER,,}"
+if [[ "$APP_USER_LC" == "$OWNER_USER_LC" || "$APP_USER_LC" == "postgres" || "$APP_USER_LC" == pg_* ]]; then
+  echo "Error: PALPAL_APP_USER must not be the owner/postgres or a pg_* role" >&2
+  exit 1
+fi
+
 if [[ ! -r "$PASSWORD_FILE" ]]; then
   echo "Error: app role password file '$PASSWORD_FILE' is missing or unreadable" >&2
   exit 1
@@ -46,6 +58,10 @@ SELECT format(
 
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_user')
 \gexec
+SELECT format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database())
+\gexec
+SELECT format('REVOKE TEMPORARY ON DATABASE %I FROM %I', current_database(), :'app_user')
+\gexec
 
 SELECT format('GRANT USAGE ON SCHEMA public TO %I', :'app_user')
 \gexec
@@ -54,6 +70,18 @@ SELECT format('REVOKE CREATE ON SCHEMA public FROM %I', :'app_user')
 SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', :'app_user')
 \gexec
 SELECT format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', :'app_user')
+\gexec
+SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE schema_migrations FROM %I', :'app_user')
+WHERE to_regclass('public.schema_migrations') IS NOT NULL
+\gexec
+SELECT format('GRANT SELECT ON TABLE schema_migrations TO %I', :'app_user')
+WHERE to_regclass('public.schema_migrations') IS NOT NULL
+\gexec
+SELECT format('REVOKE DELETE, TRUNCATE ON TABLE admin_audit FROM %I', :'app_user')
+WHERE to_regclass('public.admin_audit') IS NOT NULL
+\gexec
+SELECT format('GRANT SELECT, INSERT, UPDATE ON TABLE admin_audit TO %I', :'app_user')
+WHERE to_regclass('public.admin_audit') IS NOT NULL
 \gexec
 
 SELECT format(

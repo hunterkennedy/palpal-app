@@ -16,12 +16,31 @@ import logging
 from datetime import UTC, datetime
 
 import db
+from redaction import redact_deep, redact_text_urls
 
 logger = logging.getLogger(__name__)
 
 # Comfortably above blurb's default 60s heartbeat interval to absorb network
 # jitter without flapping, while still catching a dead node within ~2 minutes.
 ONLINE_THRESHOLD_SECONDS = 150
+MAX_STATE_LENGTH = 100
+MAX_STAGE_LENGTH = 200
+MAX_JOB_ID_LENGTH = 100
+MAX_DETAIL_LENGTH = 2000
+
+
+def _clean_optional_text(value, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = redact_text_urls(value)[:limit].strip()
+    return cleaned or None
+
+
+def _clean_json_object(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    cleaned = redact_deep(value)
+    return cleaned if isinstance(cleaned, dict) else {}
 
 
 async def record_heartbeat(worker_id: str | None) -> None:
@@ -73,12 +92,12 @@ async def record_state(
             health       = COALESCE($7::jsonb, '{}'::jsonb)
         """,
         worker_id,
-        state,
-        stage,
-        job_id,
-        (detail[:2000] if detail else None),
-        progress,
-        health,
+        _clean_optional_text(state, MAX_STATE_LENGTH),
+        _clean_optional_text(stage, MAX_STAGE_LENGTH),
+        _clean_optional_text(job_id, MAX_JOB_ID_LENGTH),
+        _clean_optional_text(detail, MAX_DETAIL_LENGTH),
+        _clean_json_object(progress),
+        _clean_json_object(health),
     )
 
 
@@ -104,12 +123,20 @@ async def get_worker_status() -> dict:
                 "worker_id": row["worker_id"],
                 "last_seen_at": row["last_seen_at"].isoformat(),
                 "online": online,
-                "state": row["state"],
-                "stage": row["stage"],
+                "state": redact_text_urls(row["state"])
+                if isinstance(row["state"], str)
+                else row["state"],
+                "stage": redact_text_urls(row["stage"])
+                if isinstance(row["stage"], str)
+                else row["stage"],
                 "job_id": row["job_id"],
-                "detail": row["detail"],
-                "progress": row["progress"] or {},
-                "health": row["health"] or {},
+                "detail": (
+                    redact_text_urls(row["detail"])
+                    if isinstance(row["detail"], str)
+                    else row["detail"]
+                ),
+                "progress": _clean_json_object(row["progress"]),
+                "health": _clean_json_object(row["health"]),
             }
         )
     return {"connected": connected, "workers": workers}

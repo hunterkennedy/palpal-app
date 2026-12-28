@@ -19,7 +19,7 @@ from helpers import (
     _job_payload,
     _redact_job_urls,
 )
-from redaction import redact_text_urls
+from redaction import redact_deep, redact_text_urls
 from schemas import JobPurgeRequest, UUIDPath
 
 router = APIRouter()
@@ -70,9 +70,11 @@ async def admin_list_jobs(
 
 @router.get("/admin/jobs/history", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def admin_job_history(
-    status: str | None = Query(None, description="completed | failed | all"),
-    kind: str | None = Query(None, description="discover | process"),
-    q: str | None = Query(None, description="Match episode title, source name or error text"),
+    status: str | None = Query(None, max_length=50, description="completed | failed | all"),
+    kind: str | None = Query(None, max_length=50, description="discover | process"),
+    q: str | None = Query(
+        None, max_length=500, description="Match episode title, source name or error text"
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
 ):
@@ -143,9 +145,9 @@ async def admin_job_history(
 
 @router.get("/admin/jobs/export", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def admin_export_jobs(
-    status: str | None = Query(None),
-    kind: str | None = Query(None),
-    q: str | None = Query(None),
+    status: str | None = Query(None, max_length=50),
+    kind: str | None = Query(None, max_length=50),
+    q: str | None = Query(None, max_length=500),
 ):
     """CSV export of finished job history, using the same filters as the UI."""
     pool = db.get_pool()
@@ -253,15 +255,15 @@ async def admin_job_detail(job_id: UUIDPath):
     payload = _job_payload(row)
     if isinstance(payload.get("error"), str):
         payload["error"] = redact_text_urls(payload["error"])
-    payload["payload"] = _redact_job_urls(payload.get("payload"))
+    payload["payload"] = redact_deep(_redact_job_urls(payload.get("payload")))
     if payload.get("dry_run_result") is not None:
-        payload["dry_run_result"] = _redact_job_urls(payload["dry_run_result"])
+        payload["dry_run_result"] = redact_deep(_redact_job_urls(payload["dry_run_result"]))
     payload["events"] = [
         {
             "id": e["id"],
             "created_at": _iso(e["created_at"]),
             "level": e["level"],
-            "stage": e["stage"],
+            "stage": redact_text_urls(e["stage"]) if isinstance(e["stage"], str) else e["stage"],
             "percent": float(e["percent"]) if e["percent"] is not None else None,
             "message": redact_text_urls(e["message"]),
         }

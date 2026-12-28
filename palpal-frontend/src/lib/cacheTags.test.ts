@@ -54,11 +54,11 @@ describe('admin mutation cache tag mapping', () => {
 });
 
 describe('invalidateCacheTags', () => {
-  it('revalidates each tag with the max profile', () => {
+  it('revalidates each tag with the immediate expire: 0 profile', () => {
     invalidateCacheTags(['search', 'chunks']);
     expect(revalidateTagMock).toHaveBeenCalledTimes(2);
-    expect(revalidateTagMock).toHaveBeenNthCalledWith(1, 'search', 'max');
-    expect(revalidateTagMock).toHaveBeenNthCalledWith(2, 'chunks', 'max');
+    expect(revalidateTagMock).toHaveBeenNthCalledWith(1, 'search', { expire: 0 });
+    expect(revalidateTagMock).toHaveBeenNthCalledWith(2, 'chunks', { expire: 0 });
   });
 
   it('swallows missing request scope errors in tests/scripts', () => {

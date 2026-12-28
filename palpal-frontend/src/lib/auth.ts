@@ -2,6 +2,7 @@ import 'server-only';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import { getSecret } from './serverSecrets';
+import { getAdminCredentialsFromEnv } from './adminPassword';
 
 const ISSUER = 'palpal-admin';
 const AUDIENCE = 'palpal-admin';
@@ -22,11 +23,14 @@ function getJwtSecret(): Uint8Array {
  */
 function getPasswordFingerprint(): string | null {
   const secret = getSecret('JWT_SECRET');
-  const passwordHash = getSecret('ADMIN_PASSWORD_HASH')?.trim();
-  const password = getSecret('ADMIN_PASSWORD');
-  if (!secret || (!passwordHash && !password)) return null;
-  const material = passwordHash || password!;
-  const domain = passwordHash ? 'admin-password-hash' : 'admin-password';
+  if (!secret) return null;
+  const credentials = getAdminCredentialsFromEnv();
+  // Misconfigured hash credentials fail closed: no fingerprint means no token
+  // can be created or verified, and plaintext is not consulted.
+  if (credentials.error) return null;
+  const material = credentials.hash ?? credentials.plain;
+  if (!material) return null;
+  const domain = credentials.hash ? 'admin-password-hash' : 'admin-password';
   return createHmac('sha256', secret)
     .update(`${domain}:${material}`)
     .digest('base64url');

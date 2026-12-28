@@ -22,8 +22,8 @@ from helpers import (
     _transaction,
 )
 from models import BulkActionRequest
-from redaction import redact_text_urls
-from schemas import EpisodeMergeRequest, EpisodeUpdateRequest, UUIDPath
+from redaction import redact_deep, redact_text_urls
+from schemas import EpisodeMergeRequest, EpisodeUpdateRequest, UUIDPath, canonicalize_uuid
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -429,7 +429,7 @@ async def retranscribe_episode(episode_id: UUIDPath):
 
 @router.post("/admin/episodes/rechunk", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def rechunk_all_episodes(
-    podcast_id: str | None = Query(None),
+    podcast_id: str | None = Query(None, max_length=100),
     dry_run: bool = Query(False),
 ):
     """
@@ -507,7 +507,7 @@ async def rechunk_all_episodes(
 @router.post(
     "/admin/episodes/process-discovered", tags=["admin"], dependencies=[Depends(verify_admin_token)]
 )
-async def process_all_discovered(podcast_id: str | None = Query(None)):
+async def process_all_discovered(podcast_id: str | None = Query(None, max_length=100)):
     """Queue discovered episodes through the pipeline immediately, optionally
     filtered by podcast. An explicit request, so bypasses auto_download/pause."""
     pool = db.get_pool()
@@ -565,7 +565,7 @@ async def _resolve_episode_ids(
     seen: set[str] = set()
     ids: list[str] = []
     for raw in body.episode_ids:
-        episode_id = str(raw)
+        episode_id = canonicalize_uuid(raw)
         if episode_id in seen:
             continue
         seen.add(episode_id)
@@ -682,7 +682,11 @@ async def bulk_episode_action(body: BulkActionRequest):
         for episode_id, error in delete_results:
             if error:
                 results.append(
-                    {"id": episode_id, "ok": False, "detail": f"transcript delete failed: {error}"}
+                    {
+                        "id": episode_id,
+                        "ok": False,
+                        "detail": f"transcript delete failed: {redact_text_urls(error)}",
+                    }
                 )
             else:
                 ok_to_delete.append(episode_id)
@@ -868,16 +872,17 @@ _EPISODE_SORTS = {
 async def admin_list_episodes(
     status: str | None = Query(
         None,
+        max_length=50,
         description="Status value, 'attention' (failed + orphaned), "
         "'blacklisted', or omit/'all' for no filter",
     ),
-    podcast_id: str | None = Query(None),
-    site: str | None = Query(None),
+    podcast_id: str | None = Query(None, max_length=100),
+    site: str | None = Query(None, max_length=20),
     q: str | None = Query(
-        None, description="Case-insensitive title/podcast/source substring filter"
+        None, max_length=500, description="Case-insensitive title/podcast/source substring filter"
     ),
     sort: str = Query(
-        "newest", description="newest | oldest | updated | title | status | duration"
+        "newest", max_length=50, description="newest | oldest | updated | title | status | duration"
     ),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
@@ -975,6 +980,8 @@ async def admin_list_episodes(
                 "updated_at",
             )
         }
+        if isinstance(episode.get("error_message"), str):
+            episode["error_message"] = redact_text_urls(episode["error_message"])
         episode["youtube_url"] = f"https://youtube.com/watch?v={row['video_id']}"
         episode["active_job"] = (
             {
@@ -984,7 +991,7 @@ async def admin_list_episodes(
                 "claimed_by_worker": row["active_job_worker"],
                 "claimed_at": _iso(row["active_job_claimed_at"]),
                 "created_at": _iso(row["active_job_created_at"]),
-                "progress": row["active_job_progress"] or {},
+                "progress": redact_deep(row["active_job_progress"] or {}),
                 "attempts": row["active_job_attempts"],
                 "priority": row["active_job_priority"],
             }
@@ -1004,11 +1011,11 @@ async def admin_list_episodes(
 
 @router.get("/admin/episodes/export", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def admin_export_episodes(
-    status: str | None = Query(None),
-    podcast_id: str | None = Query(None),
-    site: str | None = Query(None),
-    q: str | None = Query(None),
-    sort: str = Query("newest"),
+    status: str | None = Query(None, max_length=50),
+    podcast_id: str | None = Query(None, max_length=100),
+    site: str | None = Query(None, max_length=20),
+    q: str | None = Query(None, max_length=500),
+    sort: str = Query("newest", max_length=50),
 ):
     """CSV export of the current episode filter (up to 50k rows)."""
     pool = db.get_pool()
@@ -1169,5 +1176,7 @@ async def admin_episode_detail(episode_id: UUIDPath):
     }
 
     episode = dict(row)
+    if isinstance(episode.get("error_message"), str):
+        episode["error_message"] = redact_text_urls(episode["error_message"])
     episode["youtube_url"] = f"https://youtube.com/watch?v={row['video_id']}"
     return {"episode": episode, "jobs": [_job_payload(j) for j in jobs], "index": index}

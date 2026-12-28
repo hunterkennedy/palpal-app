@@ -29,21 +29,42 @@ afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
 });
 
+function healthRequest(ip = '203.0.113.50') {
+  return new NextRequest('http://localhost/api/health', {
+    headers: { 'cf-connecting-ip': ip },
+  });
+}
+
 describe('health endpoint', () => {
   it('returns only status when healthy', async () => {
     checkHealth.mockResolvedValue({ status: 'ok' });
-    const res = await healthGet();
+    const res = await healthGet(healthRequest());
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: 'healthy' });
   });
 
   it('returns only status when unhealthy', async () => {
     checkHealth.mockRejectedValue(new Error('db connection details'));
-    const res = await healthGet();
+    const res = await healthGet(healthRequest('203.0.113.51'));
     expect(res.status).toBe(503);
     const body = await res.json();
     expect(body).toEqual({ status: 'unhealthy' });
     expect(JSON.stringify(body)).not.toContain('db connection');
+  });
+
+  it('rate limits excessive health probes per client IP while allowing normal probes', async () => {
+    checkHealth.mockResolvedValue({ status: 'ok' });
+    const ip = '203.0.113.52';
+    for (let i = 0; i < 120; i += 1) {
+      const res = await healthGet(healthRequest(ip));
+      expect(res.status).toBe(200);
+    }
+    const limited = await healthGet(healthRequest(ip));
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('cache-control')).toBe('no-store');
+    // Another IP has its own bucket.
+    expect((await healthGet(healthRequest('203.0.113.53'))).status).toBe(200);
+    expect(checkHealth).toHaveBeenCalledTimes(121);
   });
 });
 
@@ -122,6 +143,9 @@ describe('search endpoint validation and CORS', () => {
     expect(res.headers.get('access-control-allow-origin')).toBeNull();
     expect(res.headers.get('vary')).toBe('Origin');
     expect(await res.json()).toMatchObject({ estimatedTotalHits: 1 });
+    // Per-client X-Forwarded-For is not passed into the cached conductor fetch.
+    expect(searchChunks).toHaveBeenCalledTimes(1);
+    expect(searchChunks.mock.calls[0]).toHaveLength(1);
   });
 
   it('allows configured origins on preflight', async () => {

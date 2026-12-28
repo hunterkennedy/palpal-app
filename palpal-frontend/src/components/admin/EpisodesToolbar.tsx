@@ -156,6 +156,7 @@ export default function EpisodesToolbar({
                 sort: filters.sort,
               })}`,
               '_blank',
+              'noopener,noreferrer',
             )
           }
         >

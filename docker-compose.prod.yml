@@ -1,10 +1,24 @@
+# Logging note: the json-file max-size/max-file options are honored by Docker.
+# Podman honors max-size (single log file bound) but ignores max-file; on Podman
+# use journald (systemd-journald rotation) or an external log policy if you need
+# rotated archives. See README "Container logs".
 services:
 
   postgres:
-    image: docker.io/library/postgres:16-alpine
+    image: docker.io/library/postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae
     container_name: palpal-postgres
     security_opt:
       - no-new-privileges:true
+    # Entrypoint needs these only to set up /tmp secret copy, initdb, and drop
+    # privileges to the postgres user; the server itself runs unprivileged.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
     mem_limit: 1g
     cpus: 1.0
     pids_limit: 512
@@ -64,13 +78,11 @@ services:
       - CONDUCTOR_URL=${CONDUCTOR_URL:?Set CONDUCTOR_URL in .env}
       - CONDUCTOR_ADMIN_KEY_FILE=/run/secrets/conductor_admin_key
       - ADMIN_PASSWORD_HASH_FILE=/run/secrets/admin_password_hash
-      - ADMIN_PASSWORD_FILE=/run/secrets/admin_password
       - JWT_SECRET_FILE=/run/secrets/jwt_secret
       - TRUSTED_PROXY_HEADER=${TRUSTED_PROXY_HEADER:-cf-connecting-ip}
     secrets:
       - conductor_admin_key
       - admin_password_hash
-      - admin_password
       - jwt_secret
     ports:
       - "127.0.0.1:${APP_PORT:-3001}:${APP_PORT:-3001}"
@@ -93,32 +105,23 @@ services:
       - web
 
   palpal-worker-gateway:
-    image: docker.io/library/nginx:1.27-alpine@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
+    image: docker.io/nginxinc/nginx-unprivileged:1.27-alpine@sha256:28d91bdce70ad09025ea901458fdd149259d8e05982ade79d4ef2c0d9470eb48
     container_name: palpal-worker-gateway
     security_opt:
       - no-new-privileges:true
+    user: "101:101"
+    cap_drop:
+      - ALL
     read_only: true
     tmpfs:
-      - "/etc/nginx/conf.d:rw,mode=755"
-      - "/var/cache/nginx:rw,mode=755"
-      - "/run:rw,mode=755"
+      - "/etc/nginx/conf.d:rw,mode=1777"
+      - "/var/cache/nginx:rw,mode=1777"
       - "/tmp:rw,mode=1777"
     mem_limit: 128m
     cpus: 0.5
     pids_limit: 256
     environment:
-      - BLURB_API_KEY_FILE=/run/secrets/blurb_api_key
       - CONDUCTOR_URL=${CONDUCTOR_URL:?Set CONDUCTOR_URL in .env}
-    entrypoint:
-      - /bin/sh
-      - -c
-    command:
-      - |
-        set -e
-        export BLURB_API_KEY="$$(cat /run/secrets/blurb_api_key)"
-        exec /docker-entrypoint.sh nginx -g 'daemon off;'
-    secrets:
-      - blurb_api_key
     volumes:
       - ./palpal-worker-gateway/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
     ports:
@@ -214,8 +217,6 @@ secrets:
     file: ./secrets/jwt_secret
   admin_password_hash:
     file: ./secrets/admin_password_hash
-  admin_password:
-    file: ./secrets/admin_password
   b2_endpoint_url:
     file: ./secrets/b2_endpoint_url
   b2_key_id:

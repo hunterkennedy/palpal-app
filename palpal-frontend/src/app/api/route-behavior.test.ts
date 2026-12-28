@@ -90,6 +90,19 @@ describe('analytics ingestion routes', () => {
     const cross = await POST(jsonRequest('https://palpal.example/api/analytics/search', body, {
       origin: 'https://evil.example', 'sec-fetch-site': 'cross-site',
     }));
+    const crossOriginSpoofedFetchSite = await POST(jsonRequest(
+      'https://palpal.example/api/analytics/search',
+      body,
+      { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+    ));
+    const missingFetchSite = await POST(new NextRequest('https://palpal.example/api/analytics/search', {
+      method: 'POST',
+      headers: {
+        host: 'palpal.example', origin: 'https://palpal.example',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }));
     const oversized = await POST(new NextRequest('https://palpal.example/api/analytics/search', {
       method: 'POST',
       headers: {
@@ -98,7 +111,10 @@ describe('analytics ingestion routes', () => {
       },
       body: 'x'.repeat(5000),
     }));
-    expect([gpc.status, dnt.status, cross.status, oversized.status]).toEqual([204, 204, 204, 204]);
+    expect([
+      gpc.status, dnt.status, cross.status, crossOriginSpoofedFetchSite.status,
+      missingFetchSite.status, oversized.status,
+    ]).toEqual([204, 204, 204, 204, 204, 204]);
     expect(fetchMock).not.toHaveBeenCalled();
 
     authState.cookie = await makeAdminToken();
@@ -305,9 +321,9 @@ describe('admin API proxy route', () => {
     );
     expect(order.status).toBe(200);
     expect(revalidateTagMock).toHaveBeenCalledTimes(3);
-    expect(revalidateTagMock).toHaveBeenCalledWith('podcasts', 'max');
-    expect(revalidateTagMock).toHaveBeenCalledWith('search', 'max');
-    expect(revalidateTagMock).toHaveBeenCalledWith('chunks', 'max');
+    expect(revalidateTagMock).toHaveBeenCalledWith('podcasts', { expire: 0 });
+    expect(revalidateTagMock).toHaveBeenCalledWith('search', { expire: 0 });
+    expect(revalidateTagMock).toHaveBeenCalledWith('chunks', { expire: 0 });
 
     revalidateTagMock.mockClear();
     fetchMock.mockResolvedValueOnce(new Response('{"error":"bad"}', {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
@@ -15,11 +16,90 @@ import source_urls
 import worker_status
 from auth import verify_worker_key
 from helpers import _add_job_event, _record_progress_event
-from redaction import redact_text_urls
+from redaction import redact_deep, redact_text_urls
 from schemas import UUIDPath
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+DEFAULT_WORKER_SMALL_BODY_BYTES = 1024 * 1024  # fail/progress/heartbeat cap (1 MiB)
+
+
+def _small_body_limit() -> int:
+    try:
+        return int(compat.value("MAX_WORKER_SMALL_BODY_BYTES"))
+    except AttributeError, TypeError, ValueError:
+        return DEFAULT_WORKER_SMALL_BODY_BYTES
+
+
+async def _read_limited_body(
+    request: Request, max_bytes: int, *, detail: str = "Request body too large"
+) -> bytes:
+    """Read the request body incrementally and reject once over the byte cap.
+
+    Never trusts Content-Length alone: chunked bodies or a lying header are
+    still bounded while streaming instead of buffering the whole payload.
+    """
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > max_bytes:
+        raise HTTPException(status_code=413, detail=detail)
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail=detail)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _parse_json_object(raw: bytes) -> dict:
+    value = json.loads(raw.decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("JSON body must be an object")
+    return value
+
+
+def _parse_json_object_with_text(raw: bytes) -> tuple[object, str]:
+    text = raw.decode("utf-8")
+    return json.loads(text), text
+
+
+async def _read_json_object(
+    request: Request,
+    max_bytes: int,
+    *,
+    allow_empty: bool = False,
+) -> dict:
+    raw = await _read_limited_body(request, max_bytes)
+    if not raw.strip():
+        if allow_empty:
+            return {}
+        raise HTTPException(status_code=400, detail="JSON body is required")
+    try:
+        return await asyncio.to_thread(_parse_json_object, raw)
+    except UnicodeDecodeError, ValueError, RecursionError:
+        raise HTTPException(status_code=400, detail="Body is not a valid JSON object") from None
+
+
+def _clean_text(value, *, limit: int, default: str = "") -> str:
+    if not isinstance(value, str):
+        return default
+    return redact_text_urls(value)[:limit]
+
+
+def _clean_percent(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        percent = float(value)
+    except TypeError, ValueError, OverflowError:
+        return None
+    if not math.isfinite(percent):
+        return None
+    return max(0.0, min(100.0, percent))
 
 
 @router.get("/worker/jobs/next", tags=["worker"])
@@ -143,16 +223,12 @@ async def worker_complete(
     """
     await worker_status.record_heartbeat(x_worker_id)
     max_bytes = compat.value("MAX_WORKER_COMPLETE_BYTES")
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > max_bytes:
-        raise HTTPException(status_code=413, detail="Worker result payload too large")
-    raw_body = await request.body()
-    if len(raw_body) > max_bytes:
-        raise HTTPException(status_code=413, detail="Worker result payload too large")
+    raw_body = await _read_limited_body(
+        request, max_bytes, detail="Worker result payload too large"
+    )
     try:
-        result_json = raw_body.decode("utf-8")
-        result = await asyncio.to_thread(json.loads, result_json)
-    except UnicodeDecodeError, ValueError:
+        result, result_json = await asyncio.to_thread(_parse_json_object_with_text, raw_body)
+    except UnicodeDecodeError, ValueError, RecursionError:
         raise HTTPException(status_code=400, detail="Worker result is not valid JSON") from None
     if not isinstance(result, dict):
         raise HTTPException(status_code=400, detail="Worker result must be a JSON object")
@@ -161,11 +237,19 @@ async def worker_complete(
     # result it just posted (the stored copy is decrypted on read paths that
     # need it, e.g. source-rebind apply). Results without URL fields keep the
     # original JSON string, avoiding a large transcript re-serialization.
-    stored_result = source_urls.encrypt_job_result(job_id, result)
+    try:
+        stored_result = await asyncio.to_thread(source_urls.encrypt_job_result, job_id, result)
+    except RecursionError:
+        raise HTTPException(status_code=400, detail="Worker result is too deeply nested") from None
     if stored_result is result:
         stored_result_json = result_json
     else:
-        stored_result_json = await asyncio.to_thread(json.dumps, stored_result)
+        try:
+            stored_result_json = await asyncio.to_thread(json.dumps, stored_result)
+        except RecursionError, TypeError, ValueError:
+            raise HTTPException(
+                status_code=400, detail="Worker result could not be serialized"
+            ) from None
 
     pool = db.get_pool()
     row = await pool.fetchrow(
@@ -207,7 +291,7 @@ async def worker_complete(
         # The job was already moved to completed above; never leave a result
         # silently lost. Mark it failed so it is visible and retryable.
         logger.exception("Failed to apply result for job %s", job_id)
-        apply_error = f"Failed to apply worker result: {exc}"[:2000]
+        apply_error = redact_text_urls(f"Failed to apply worker result: {exc}")[:2000]
         await pool.execute(
             "UPDATE jobs SET status = 'failed', error = $1, error_type = 'apply_failed' "
             "WHERE id = $2::uuid",
@@ -230,15 +314,21 @@ async def worker_complete(
 @router.post("/worker/jobs/{job_id}/fail", tags=["worker"])
 async def worker_fail(
     job_id: UUIDPath,
-    body: dict,
+    request: Request,
     _key: str = Depends(verify_worker_key),
     x_worker_id: str | None = Header(default=None),
 ):
     """Record a worker failure and dispatch it to the kind-specific handler."""
     await worker_status.record_heartbeat(x_worker_id)
+    body = await _read_json_object(request, _small_body_limit())
     pool = db.get_pool()
-    error = redact_text_urls(str(body.get("error") or "unknown error"))[:2000]
-    error_type = body.get("error_type")
+    error = _clean_text(body.get("error"), limit=2000, default="unknown error") or "unknown error"
+    raw_error_type = body.get("error_type")
+    error_type = (
+        _clean_text(raw_error_type, limit=100).strip() or None
+        if isinstance(raw_error_type, str)
+        else None
+    )
     row = await pool.fetchrow(
         """
         UPDATE jobs
@@ -279,7 +369,7 @@ async def worker_fail(
 @router.post("/worker/jobs/{job_id}/progress", tags=["worker"])
 async def worker_progress(
     job_id: UUIDPath,
-    body: dict,
+    request: Request,
     _key: str = Depends(verify_worker_key),
     x_worker_id: str | None = Header(default=None),
 ):
@@ -290,15 +380,13 @@ async def worker_progress(
     job row so /admin/jobs and /admin/episodes can show what is actually
     happening, instead of treating every claimed job as an opaque blob.
     """
-    stage = (body.get("stage") or "")[:80]
-    detail = (body.get("detail") or "")[:500] or None
-    percent = body.get("percent")
-    try:
-        percent = None if percent is None else max(0.0, min(100.0, float(percent)))
-    except TypeError, ValueError:
-        percent = None
+    body = await _read_json_object(request, _small_body_limit())
+    stage = _clean_text(body.get("stage"), limit=80)
+    detail = _clean_text(body.get("detail"), limit=500) or None
+    percent = _clean_percent(body.get("percent"))
 
-    progress = {"stage": stage or "working"}
+    progress_stage = stage or "working"
+    progress: dict[str, str | float] = {"stage": progress_stage}
     if percent is not None:
         progress["percent"] = round(percent, 1)
     if detail:
@@ -322,17 +410,17 @@ async def worker_progress(
     await _record_progress_event(
         pool,
         job_id,
-        progress["stage"],
+        progress_stage,
         percent,
-        detail or progress["stage"],
+        detail or progress_stage,
     )
-    event_message = (body.get("event") or "")[:2000]
+    event_message = _clean_text(body.get("event"), limit=2000)
     if event_message:
         await _add_job_event(
             pool,
             job_id,
             event_message,
-            stage=progress["stage"],
+            stage=progress_stage,
             percent=percent,
         )
     await worker_status.record_heartbeat(x_worker_id)
@@ -341,7 +429,7 @@ async def worker_progress(
 
 @router.post("/worker/heartbeat", tags=["worker"])
 async def worker_heartbeat(
-    body: dict | None = None,
+    request: Request,
     _key: str = Depends(verify_worker_key),
     x_worker_id: str | None = Header(default=None),
 ):
@@ -354,15 +442,29 @@ async def worker_heartbeat(
     show the current stage instead of only a last-seen timestamp. Older
     workers that send no body keep working unchanged.
     """
+    body = await _read_json_object(
+        request,
+        _small_body_limit(),
+        allow_empty=True,
+    )
     if body:
+        raw_job_id = body.get("job_id")
         await worker_status.record_state(
             x_worker_id,
             state=body.get("state"),
             stage=body.get("stage"),
-            job_id=str(body["job_id"]) if body.get("job_id") else None,
+            job_id=(
+                _clean_text(raw_job_id, limit=100) or None if isinstance(raw_job_id, str) else None
+            ),
             detail=body.get("detail"),
-            progress=body.get("progress") if isinstance(body.get("progress"), dict) else None,
-            health=body.get("health") if isinstance(body.get("health"), dict) else None,
+            progress=(
+                redact_deep(body.get("progress"))
+                if isinstance(body.get("progress"), dict)
+                else None
+            ),
+            health=(
+                redact_deep(body.get("health")) if isinstance(body.get("health"), dict) else None
+            ),
         )
     else:
         await worker_status.record_heartbeat(x_worker_id)

@@ -113,8 +113,41 @@ async def test_invalid_worker_job_uuid_returns_422(monkeypatch, no_db):
         ),
         (
             "POST",
+            "/admin/podcasts/pal/sources",
+            {
+                "json": {
+                    "site": "rss",
+                    "url": "https://feed.example/x",
+                    "filters": {"title_exclude": "not-a-list"},
+                }
+            },
+        ),
+        (
+            "POST",
+            "/admin/podcasts/pal/sources",
+            {
+                "json": {
+                    "site": "rss",
+                    "url": "https://feed.example/x",
+                    "filters": {"unknown_filter": True},
+                }
+            },
+        ),
+        (
+            "POST",
             f"/admin/sources/{VALID_UUID}/preview-url",
             {"json": {"url": "https://feed.example/x", "site": "ftp"}},
+        ),
+        (
+            "POST",
+            f"/admin/sources/{VALID_UUID}/preview-url",
+            {
+                "json": {
+                    "site": "rss",
+                    "url": "https://feed.example/x",
+                    "filters": {"title_exclude": [{"bad": 1}]},
+                }
+            },
         ),
         (
             "POST",
@@ -178,6 +211,50 @@ async def test_invalid_request_bodies_return_422(
     async with client() as c:
         res = await c.request(method, path, headers=admin_headers, **kwargs)
     assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/admin/episodes?podcast_id=" + "x" * 101,
+        "/admin/episodes?q=" + "x" * 501,
+        "/admin/episodes?site=" + "x" * 21,
+        "/admin/episodes/export?q=" + "x" * 501,
+        "/admin/jobs/history?q=" + "x" * 501,
+        "/admin/jobs/export?q=" + "x" * 501,
+        "/search?q=hello&podcast_id=" + "x" * 6001,
+    ],
+)
+async def test_query_params_are_length_bounded(admin_headers, no_db, path):
+    async with client() as c:
+        res = await c.get(path, headers=admin_headers)
+    assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_discover_podcast_id_is_length_bounded(admin_headers, no_db):
+    async with client() as c:
+        res = await c.post(
+            "/admin/discover?podcast_id=" + "x" * 101,
+            headers=admin_headers,
+        )
+    assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_admin_responses_force_cache_control_no_store(monkeypatch, admin_headers):
+    pool = FakePool(fetch_results=[[], []])
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    async with client() as c:
+        res = await c.get("/admin/podcasts", headers=admin_headers)
+        unauthorized = await c.get("/admin/podcasts")
+        health = await c.get("/health/live")
+    assert res.status_code == 200
+    assert res.headers["cache-control"] == "no-store"
+    assert unauthorized.status_code in (401, 403)
+    assert unauthorized.headers["cache-control"] == "no-store"
+    assert "no-store" not in health.headers.get("cache-control", "")
 
 
 @pytest.mark.asyncio

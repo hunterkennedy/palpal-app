@@ -59,7 +59,7 @@ export interface ConductorChunk {
   title_highlighted?: string;
 }
 
-export async function searchChunks(params: ConductorSearchParams, clientIp?: string): Promise<ConductorSearchResponse> {
+export async function searchChunks(params: ConductorSearchParams): Promise<ConductorSearchResponse> {
   const qs = new URLSearchParams();
   qs.set('q', params.q);
   if (params.podcast_id) qs.set('podcast_id', params.podcast_id);
@@ -68,12 +68,10 @@ export async function searchChunks(params: ConductorSearchParams, clientIp?: str
   if (params.date_from) qs.set('date_from', params.date_from);
   if (params.date_to) qs.set('date_to', params.date_to);
 
-  const headers: Record<string, string> = {};
-  if (clientIp) headers['X-Forwarded-For'] = clientIp;
-
+  // Do not forward per-client headers: this response is shared/cached across
+  // clients, and conductor /search does not consume X-Forwarded-For.
   const res = await fetch(`${getConductorUrl()}/search?${qs.toString()}`, {
     next: { revalidate: 300, tags: [CACHE_TAGS.search] },
-    headers,
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) {

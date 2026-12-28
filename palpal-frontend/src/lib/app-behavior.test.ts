@@ -3,6 +3,7 @@ import {
   getYouTubeUrl,
   getWatchText,
   getWatchUrl,
+  isChunkContextResponse,
   isPatreonSource,
   isRssSource,
 } from './chunk-utils';
@@ -66,6 +67,13 @@ describe('chunk watch URL helpers', () => {
       'https://www.youtube.com/watch?v=abc&t=12s',
     );
     expect(getWatchText({ site: 'youtube', video_id: 'abc' })).toBe('Watch on YouTube');
+  });
+
+  it('validates chunk context response shapes', () => {
+    expect(isChunkContextResponse({ chunks: [], hasMoreBefore: false, hasMoreAfter: true })).toBe(true);
+    expect(isChunkContextResponse({ chunks: [], hasMoreBefore: false })).toBe(false);
+    expect(isChunkContextResponse({ chunks: 'nope', hasMoreBefore: false, hasMoreAfter: false })).toBe(false);
+    expect(isChunkContextResponse(null)).toBe(false);
   });
 });
 

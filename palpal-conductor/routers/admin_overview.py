@@ -19,6 +19,7 @@ import pipeline_settings
 import worker_status
 from auth import verify_admin_token
 from helpers import _ACTIVE_JOB_SELECT, _audit, _iso, _job_payload
+from redaction import redact_deep, redact_text_urls
 from schemas import AttentionIgnoreRequest
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,8 @@ async def rechunk_status():
     data = dict(row)
     data["started_at"] = _iso(data.get("started_at"))
     data["finished_at"] = _iso(data.get("finished_at"))
+    if isinstance(data.get("error"), str):
+        data["error"] = redact_text_urls(data["error"])
     return {**data, "run": data}
 
 
@@ -267,7 +270,11 @@ async def admin_attention(include_ignored: bool = Query(False)):
                     "id": row["id"],
                     "title": row["title"],
                     "status": row["status"],
-                    "error_message": row["error_message"],
+                    "error_message": (
+                        redact_text_urls(row["error_message"])
+                        if isinstance(row["error_message"], str)
+                        else row["error_message"]
+                    ),
                     "site": row["site"],
                     "podcast_id": row["podcast_id"],
                     "podcast_name": row["podcast_name"],
@@ -361,7 +368,9 @@ async def admin_search(
                 "id": r["id"],
                 "kind": r["kind"],
                 "status": r["status"],
-                "error": r["error"],
+                "error": redact_text_urls(r["error"])
+                if isinstance(r["error"], str)
+                else r["error"],
                 "episode_title": r["episode_title"],
                 "source_name": r["source_name"],
             }
@@ -394,7 +403,7 @@ async def admin_list_audit(
             "action": r["action"],
             "target_type": r["target_type"],
             "target_id": r["target_id"],
-            "detail": r["detail"] or {},
+            "detail": redact_deep(r["detail"] or {}),
             "undoable": r["undo"] is not None and r["undone_at"] is None,
             "undone_at": _iso(r["undone_at"]),
         }

@@ -55,10 +55,32 @@ dummyConductor.on('error', (error) => {
   process.exit(1);
 });
 
+// Always run the e2e server against loopback with throwaway test secrets so a
+// manual invocation can never expose a public listener or read real secrets.
+const E2E_ADMIN_PASSWORD_HASH =
+  'scrypt:16384:8:1:b-EuMnUzoxfW0x4I0fHAdQ:3RkRHkDvGTdLjYCaAsmu6ABOz7YJKATDijwvU6L9BOlmvh7cTUCjEig2p5iDEPl7_qiP0I6LujIMYzDlMecSGA';
+const childEnv = {
+  ...process.env,
+  NODE_ENV: 'production',
+  HOSTNAME: '127.0.0.1',
+  PORT: process.env.PORT ?? '3101',
+  CONDUCTOR_URL: `http://127.0.0.1:${conductorPort}`,
+  CONDUCTOR_ADMIN_KEY: 'e2e-test-conductor-admin-key',
+  JWT_SECRET: 'e2e-test-jwt-secret-with-at-least-32-characters',
+  ADMIN_PASSWORD_HASH: E2E_ADMIN_PASSWORD_HASH,
+  NEXT_TELEMETRY_DISABLED: '1',
+};
+delete childEnv.ADMIN_PASSWORD;
+delete childEnv.ADMIN_PASSWORD_FILE;
+delete childEnv.ADMIN_PASSWORD_HASH_FILE;
+delete childEnv.CONDUCTOR_ADMIN_KEY_FILE;
+delete childEnv.JWT_SECRET_FILE;
+delete childEnv.TRUSTED_PROXY_HEADER;
+
 dummyConductor.listen(conductorPort, '127.0.0.1', () => {
   const child = spawn(process.execPath, [serverJs], {
     cwd: root,
-    env: process.env,
+    env: childEnv,
     stdio: 'inherit',
   });
 

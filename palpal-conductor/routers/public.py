@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 
 import analytics
 import caches
@@ -17,7 +17,7 @@ from models import (
     EpisodeExistsResponse,
     PodcastResult,
 )
-from schemas import UUID_PATTERN
+from schemas import UUID_PATTERN, canonicalize_uuid
 
 router = APIRouter()
 
@@ -131,9 +131,12 @@ _CHUNK_FIELDS = (
 
 @router.get("/chunks", tags=["search"], response_model=ChunksResponse)
 async def chunks(
-    chunk_id: str = Query(..., pattern=UUID_PATTERN, description="UUID of the central chunk"),
+    chunk_id: str = Query(
+        ..., pattern=UUID_PATTERN, max_length=36, description="UUID of the central chunk"
+    ),
     radius: int = Query(2, ge=0, le=10, description="Number of chunks on each side"),
 ) -> ChunksResponse:
+    chunk_id = canonicalize_uuid(chunk_id)
     pool = db.get_pool()
     rows = await pool.fetch(
         """
@@ -198,17 +201,11 @@ async def _fetch_podcasts() -> list[PodcastResult]:
 @router.get("/podcasts", tags=["search"], response_model=list[PodcastResult])
 async def podcasts() -> list[PodcastResult]:
     """Enabled podcasts with sources. Cached for 10 minutes."""
-    cached = caches.get_podcasts()
-    if cached is not None:
-        return cached
-
-    data = await _fetch_podcasts()
-    caches.set_podcasts(data)
-    return data
+    return await caches.get_or_load_podcasts(_fetch_podcasts)
 
 
 @router.get("/podcasts/{podcast_id}/image", tags=["search"])
-async def get_podcast_image(podcast_id: str) -> Response:
+async def get_podcast_image(podcast_id: str = Path(..., min_length=1, max_length=100)) -> Response:
     """Return the stored channel icon for a podcast."""
     pool = db.get_pool()
     row = await pool.fetchrow(
@@ -238,7 +235,7 @@ async def get_podcast_image(podcast_id: str) -> Response:
 # admin auth at /admin/episodes (page/page_size bounded in the schema).
 @router.get("/episodes/check", tags=["episodes"])
 async def episodes_check(
-    video_id: str = Query(..., description="YouTube video ID to look up"),
+    video_id: str = Query(..., max_length=500, description="YouTube video ID to look up"),
 ) -> EpisodeExistsResponse:
     """Returns true only if the episode has been fully processed (has transcript chunks)."""
     pool = db.get_pool()

@@ -16,3 +16,6 @@ TEST_SOURCE_URL_ENCRYPTION_KEY = "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c
 def _test_source_url_encryption_key(monkeypatch):
     monkeypatch.setenv("SOURCE_URL_ENCRYPTION_KEY", TEST_SOURCE_URL_ENCRYPTION_KEY)
     monkeypatch.delenv("SOURCE_URL_ENCRYPTION_KEY_FILE", raising=False)
+    # Existing route tests use fake hostnames (feed.example, ...) that cannot
+    # resolve offline; production defaults to fail-closed DNS validation.
+    monkeypatch.setenv("ALLOW_UNRESOLVED_RSS_HOSTS", "true")
