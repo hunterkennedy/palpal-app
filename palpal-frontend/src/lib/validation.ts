@@ -104,8 +104,12 @@ export function checkRateLimit(ip: string, maxRequests = 100, windowMs = 60000):
 }
 
 export function sanitizeInput(input: string): string {
+  // Search queries are plain text, not HTML. Do not strip tag-like substrings:
+  // legitimate searches such as `a < b` or `x<b` must survive intact. Remove
+  // non-whitespace control characters and trim only. Output is JSON-encoded
+  // and React-escaped, SQL uses bound parameters, and callers still enforce
+  // the length/empty validation in searchSchema.
   return input
-    .replace(/<script[^>]*>.*?<\/script>/gi, '') // Remove script tags
-    .replace(/<[^>]*>/g, '') // Remove HTML tags
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
     .trim();
 }

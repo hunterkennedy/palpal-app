@@ -308,10 +308,22 @@ async def test_apply_discovery_results_filters_blacklists_and_orphans(monkeypatc
         return 60
 
     monkeypatch.setattr("activities.discovery.settings.get_int", fake_get_int)
-    conn = FakeConn(
-        fetchrow_results=[{"id": "ep-new"}, {"id": "ep-short"}],
-        execute_result="UPDATE 1",
-    )
+
+    class BulkDiscoveryConn(FakeConn):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.fetch_calls = []
+
+        async def fetch(self, sql, *args):
+            self.fetch_calls.append((sql, args))
+            if "INSERT INTO episodes" in sql:
+                return [
+                    {"id": "ep-new", "video_id": "v1"},
+                    {"id": "ep-short", "video_id": "v4"},
+                ]
+            return []
+
+    conn = BulkDiscoveryConn(execute_result="UPDATE 1")
     entries = [
         {"video_id": "v1", "title": "Good", "pub_date": "2026-01-02", "duration": 100},
         {"video_id": "v2", "title": "A Trailer", "pub_date": "2026-01-03", "duration": 100},
@@ -324,7 +336,9 @@ async def test_apply_discovery_results_filters_blacklists_and_orphans(monkeypatc
     )
     assert new_episodes == [{"episode_id": "ep-new", "video_id": "v1"}]
     assert reactivated == 1
-    inserted_titles = [args[2] for sql, args in conn.fetchrow_calls if "INSERT INTO episodes" in sql]
+    assert len(conn.fetch_calls) == 1
+    assert "unnest" in conn.fetch_calls[0][0]
+    inserted_titles = conn.fetch_calls[0][1][2]
     assert inserted_titles == ["Good", "Short"]
     assert len(conn.execute_calls) == 3  # retro-blacklist, orphan, reactivate
 

@@ -5,7 +5,7 @@ import { buildCorsHeaders } from './cors';
 import { buildAdminUpstreamPath } from './proxyPath';
 import { readBodyWithLimit } from './body';
 import { safeCompare } from './safeCompare';
-import { getClientIpFromHeaders, searchSchema } from './validation';
+import { getClientIpFromHeaders, sanitizeInput, searchSchema } from './validation';
 import { validateRuntimeConfig } from './config';
 import { hashAdminPassword, isValidAdminPasswordHash, verifyAdminPassword } from './adminPassword';
 
@@ -112,6 +112,14 @@ describe('search input validation', () => {
   it('accepts normal queries', () => {
     const parsed = searchSchema.parse({ q: 'hello', limit: 20 });
     expect(parsed.q).toBe('hello');
+  });
+
+  it('preserves tag-like query text and only trims/removes control characters', () => {
+    expect(sanitizeInput('  a < b  ')).toBe('a < b');
+    expect(sanitizeInput('x<b')).toBe('x<b');
+    expect(sanitizeInput(' hello <b>world</b> ')).toBe('hello <b>world</b>');
+    expect(sanitizeInput('a\u0000b\u0007c')).toBe('abc');
+    expect(sanitizeInput(' \t ')).toBe('');
   });
 });
 

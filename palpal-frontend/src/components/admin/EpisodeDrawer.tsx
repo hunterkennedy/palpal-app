@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useAdmin } from './AdminContext';
 import { api } from './api';
-import { useFocusTrap } from './useFocusTrap';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import type { Episode, EpisodeDetail } from './types';
 import {
   Badge,
@@ -61,23 +61,23 @@ export default function EpisodeDrawer({
       setError(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
-    api<EpisodeDetail>(`/admin/episodes/${episodeId}`)
+    api<EpisodeDetail>(`/admin/episodes/${episodeId}`, { signal: controller.signal })
       .then((data) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setDetail(data);
           setError(null);
         }
       })
       .catch((err: Error) => {
-        if (!cancelled) setError(err.message);
+        if (!controller.signal.aborted) setError(err.message);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [episodeId, refreshKey]);
 

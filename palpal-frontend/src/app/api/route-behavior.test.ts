@@ -119,7 +119,7 @@ describe('analytics ingestion routes', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer admin-secret');
     expect((init.headers as Record<string, string>)['X-Forwarded-For']).toBe('203.0.113.7');
     expect(JSON.parse(String(init.body))).toMatchObject({
-      query: 'hello world', result_count: 2, podcast_filter: 'pal,joe-box', corrected: true,
+      query: 'hello <b>world</b>', result_count: 2, podcast_filter: 'pal,joe-box', corrected: true,
     });
     expect(init.cache).toBe('no-store');
 

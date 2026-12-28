@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import ReactDOM from 'react-dom';
 import { X, Check, RotateCcw } from 'lucide-react';
 import { DateRange } from './SearchFilters';
 import { GroupByOption } from './GroupByFilter';
 import { PodcastConfig } from '@/types/podcast';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface FilterModalProps {
   isOpen: boolean;
@@ -48,9 +49,8 @@ export default function FilterModal({
   const [showCustomDateInputs, setShowCustomDateInputs] = useState(false);
   const [localCustomStartDate, setLocalCustomStartDate] = useState(customStartDate);
   const [localCustomEndDate, setLocalCustomEndDate] = useState(customEndDate);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const titleId = React.useId();
+  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen, onClose);
 
   // Update local state when props change / modal opens
   useEffect(() => {
@@ -62,51 +62,6 @@ export default function FilterModal({
     setLocalCustomEndDate(customEndDate);
     setShowCustomDateInputs(dateRange === 'custom');
   }, [isOpen, selectedPodcasts, dateRange, groupBy, customStartDate, customEndDate]);
-
-  // Body scroll lock, initial focus, focus trap and focus restore
-  useEffect(() => {
-    if (!isOpen) return;
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    closeButtonRef.current?.focus();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
-      const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
-      if (!focusable || focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = previousOverflow;
-      previouslyFocused?.focus?.();
-    };
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
 
   const handleApply = () => {
     onApplyFilters({
@@ -186,7 +141,6 @@ export default function FilterModal({
         <div className="modal-header">
           <h2 id={titleId} className="modal-title">Filters</h2>
           <button
-            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             className="modal-close-btn"
@@ -222,7 +176,7 @@ export default function FilterModal({
                       onChange={() => togglePodcast(podcast.id)}
                       className="w-4 h-4 text-orange-500 rounded border-gray-600 bg-gray-700 focus:ring-orange-500"
                     />
-                    <span className="text-body text-sm">{podcast.displayName}</span>
+                    <span className="text-sm leading-relaxed">{podcast.displayName}</span>
                   </label>
                 ))}
               </div>
@@ -251,7 +205,7 @@ export default function FilterModal({
                       onChange={() => handleDateRangeChange(option.value)}
                       className="w-4 h-4 text-orange-500 focus:ring-orange-500"
                     />
-                    <span className="text-body text-sm">{option.label}</span>
+                    <span className="text-sm leading-relaxed">{option.label}</span>
                   </label>
                 ))}
               </div>
@@ -314,7 +268,7 @@ export default function FilterModal({
                       onChange={() => setLocalGroupBy(option.value)}
                       className="w-4 h-4 text-orange-500 focus:ring-orange-500"
                     />
-                    <span className="text-body text-sm">{option.label}</span>
+                    <span className="text-sm leading-relaxed">{option.label}</span>
                   </label>
                 ))}
               </div>

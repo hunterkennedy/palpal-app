@@ -493,6 +493,7 @@ export interface Bumps {
   podcasts: number;
   settings: number;
   content: number;
+  audit: number;
 }
 
 export interface ActionResult {

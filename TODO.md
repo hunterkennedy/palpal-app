@@ -3,7 +3,7 @@
 Consolidated from the parallel audit (2026-12-28). `[x]` = done, `[ ]` = open.
 Note: `whats-new`, `watchlist`, and chunk notes endpoints were removed in `bed8e2c`, so items referencing them are dropped or adjusted.
 
-**Progress:** third implementation pass completed (frontend secret reduction, worker gateway, scrypt admin password, supply-chain pinning + hashed Python locks, observability `/health/ready` + JSON logs/request IDs, migration advisory lock + checksums). Conductor tests: **90 passed**. Frontend tests: **56 passed**, `tsc`, lint, `next build`, runtime CSP/worker-route smoke checks, nginx gateway config test, and `npm audit` (0 vulnerabilities) all clean.
+**Progress:** fourth implementation pass completed (frontend cleanup/perf/a11y, scheduler task lifecycle + migration 054 rechunk tracking, bounded caches + bulk discovery inserts, compose network segmentation/hardening + backup script, Postgres integration CI job + CSP CI check). Conductor tests: **116 passed + 8 skipped** without DB, and **8/8 Postgres integration tests passed** against a disposable DB. Frontend tests: **61 passed**, `tsc`, lint, `next build`, CSP script, compose configs, and live 4-container stack checks all clean.
 
 ## Urgent
 
@@ -41,21 +41,21 @@ Note: `whats-new`, `watchlist`, and chunk notes endpoints were removed in `bed8e
 - [x] **Tighten sanitize-html / links** — only remaining sanitize-html use is strict `<mark>`-only allowlist; video/episode ids URL-encoded in watch URLs. (No permissive What's New sanitizer remains after content-view changes.)
 - [x] **Add missing security headers** — COOP, CORP, `X-Permitted-Cross-Domain-Policies`, `browsing-topics=()`; HSTS preload still optional.
 - [x] **Make `Secure` cookie flag robust** — cookie is `Secure` unless `NODE_ENV === 'development'`; `__Host-` prefix still optional (would invalidate existing sessions).
-- [ ] **Stop mangling search queries** — `sanitizeInput` HTML-tag stripping retained (tests depend on analytics query normalization); only added raw length precheck before sanitization.
+- [x] **Stop mangling search queries** — `sanitizeInput` now trims and strips only control chars; tag-like text (`a < b`, `<b>world</b>`) is preserved; tests updated.
 
 ## Medium — Reliability, Performance & Quality
 
-- [ ] **Bulk writes** — transcript chunk inserts now use `executemany`; **still need** bulk discovery inserts, atomic `_enqueue_process_jobs`, analytics upsert contention work.
-- [x] **SSE reliability & fan-out** — slow-table coalescing (1.5s for heartbeats/job_events), listener active ping, subscriber cap, `failed_24h` moved into `admin_overview` gather. (Frontend active-view-only refetch still pending.)
-- [ ] **Caching** — podcast-image cache added; conductor caches still unbounded/TTL-only; no cross-process invalidation or tag-based revalidation/pagination for `/episodes`.
-- [x] **Migration safety & version alignment** — `db_migrations.py` now takes a Postgres session advisory lock (terminates connection if unlock fails) and records/validates SHA-256 checksums (backfills legacy rows, refuses modified applied migrations); CI aligned to Python 3.15; unit tests added. (Still open: real Postgres migration integration test in CI.)
-- [ ] **Scheduler & task cleanup** — scheduler `job_defaults` set (`misfire_grace_time=300`, `coalesce`, `max_instances=1`); **still need** tracked `create_task` references/shutdown drain and persisted rechunk progress.
+- [ ] **Bulk writes** — transcript chunk inserts use `executemany` and discovery episode inserts use batched `unnest()` chunks of 500; **still need** atomic `_enqueue_process_jobs` (currently per-row insert + status flip) and analytics hot-row upsert contention work.
+- [x] **SSE reliability & fan-out** — conductor slow-table coalescing (1.5s), listener active ping, subscriber cap, `failed_24h` in `admin_overview` gather; frontend now scopes bumps per active view/table, ignores unknown tables, and keeps initial/reconnect refresh behavior.
+- [ ] **Caching** — conductor caches now bounded LRU/TTL with bytes/entry budgets, bust generation guards, and single-flight loading; podcast-image cache bounded; **still need** cross-process invalidation, frontend tag-based revalidation, and pagination/slimmer `/episodes`.
+- [x] **Migration safety & version alignment** — advisory lock + SHA-256 checksum tracking/backfill/modified-migration refusal, CI Python 3.15 aligned, unit tests + real Postgres integration tests (8 passing). Migration 054 adds `rechunk_runs`.
+- [x] **Scheduler & task cleanup** — `job_defaults` set; tracked background task registry with shutdown drain/timeout, async dispatch-worker shutdown, persisted auto-pause failure streak, persisted `rechunk_runs` progress + `/admin/rechunk/status`, interrupted-run recovery on startup/shutdown.
 - [x] **Add missing DB indexes** — migration 053 adds `jobs(claimed_by_worker)`, `worker_heartbeats(last_seen_at)`, `episodes(next_attempt_at)`.
 - [x] **Structured logging/observability** — JSON logs (`LOG_FORMAT=json|text`), request-ID middleware (`X-Request-ID`), `/health/live` + `/health/ready` (DB timeout, migration check, scheduler/worker freshness; `/health` unchanged). Metrics/tracing remain optional.
 - [ ] **Untyped request bodies** — Pydantic request/response models, proper 4xx for invalid UUIDs/values; zod or generated types on frontend.
 - [ ] **Split monolithic modules** — `main.py`, `pipeline.py`, `AdminConsole.tsx`, `EpisodesView.tsx`, `PodcastsView.tsx`, `AnalyticsView.tsx`.
-- [ ] **Test coverage** — conductor now has 90 tests (hardening, migration locking/checksums, observability); frontend 56 tests (admin password hashing, secret validation, CSP/IP/proxy behavior). CI audits both Python requirement sets. **Still need** real Postgres integration tests (migrations/claim-complete-reclaim/FTS), component tests, Playwright smoke, coverage gate, and a CI runtime/HTML CSP-nonce check.
-- [ ] **Frontend perf** — RSC shells, `next/dynamic` for admin views, `after()` analytics, `revalidateTag`, abortable fetches, `useTransition`.
+- [x] **Core test coverage + CI checks** — conductor 116 unit tests + 8 real-Postgres integration tests (migrations/checksums/triggers/claim-complete-reclaim/FTS) in a new CI job; frontend 61 tests; runtime CSP-nonce check (`scripts/check-csp.sh`) wired into frontend CI; CI audits both Python requirement sets. **Still open:** React component tests, Playwright/e2e smoke, coverage gate.
+- [ ] **Frontend perf** — abortable admin fetches and scoped SSE done; **still need** RSC shells, `next/dynamic` for admin views, `after()` analytics, `revalidateTag`, `useTransition`.
 
 ## Low / Quick Wins
 
@@ -64,11 +64,11 @@ Note: `whats-new`, `watchlist`, and chunk notes endpoints were removed in `bed8e
 - [x] Restore container log rotation (`json-file`, 10m × 5) in both compose files; removed prod Postgres host port; frontend `depends_on` now waits for conductor health and probes `/api/health`; frontend Dockerfile `EXPOSE 3001`.
 - [x] Pin base images and GitHub Actions by digest/SHA; pin `pip-audit`; require version tag (not `latest`) in prod; make GHCR prune opt-in/dry-run first. (Includes nginx gateway pinned by digest; gitleaks secret scanning added with `.gitleaks.toml` allowlist for the verified placeholder `.env.dev` history.)
 - [x] Python lockfile with hashes (`requirements.lock`, `requirements-dev.lock`), install with `--require-hashes`; audit both runtime and dev deps in CI.
-- [ ] Split compose networks (only conductor reaches Postgres), add resource limits/read-only rootfs, apply `no-new-privileges` to dev too; deliver secrets via files.
+- [x] Compose hardening — split `data`/`web` networks (Postgres only reachable from conductor), `mem_limit`/`cpus`/`pids_limit` on all services, `no-new-privileges` + `cap_drop: ALL` in dev too, read-only gateway rootfs with tmpfs; verified live isolation; backup script `scripts/backup-db.sh` + README backup notes.
+- [ ] Deliver secrets via Docker/Podman secret files instead of env vars, and add automated encrypted offsite backups + restore test.
 - [ ] Separate DB migration owner role from least-privilege runtime role.
-- [ ] Encrypt private feed URLs at rest (redaction of error text is done); add backup/restore docs + automated encrypted `pg_dump`.
-- [ ] Add a real Postgres-backed integration test job to CI (apply migrations, claim/complete/reclaim lifecycle, FTS queries).
+- [ ] Encrypt private feed URLs at rest (redaction of error text is done).
 - [ ] Add `ruff` + `mypy` + `pyproject.toml` to CI; check/format Python.
 - [x] Docs/cleanup remainder — removed orphan root `package-lock.json`; excluded `tests/`/`pytest.ini`/`requirements-dev.txt` from conductor image; `.vscode/tasks.json` binds `127.0.0.1`. (Verify README local-dev paths still optional.)
-- [ ] A11y/UI nits — login error now `role="alert"`; still: filter modal focus trap, duplicate Tailwind classes.
-- [ ] Code hygiene nits — cache missing pipeline setting keys, `AbortController` in admin effects, tolerate/remove `sanitizeInput` tag stripping if analytics tests updated.
+- [x] A11y/UI nits — shared `useFocusTrap` across FilterModal/ConfirmDialog/admin Modal/drawers (Tab trap, Escape, scroll lock, focus restore); login error `role="alert"`; conflicting Tailwind classes cleaned up.
+- [ ] Code hygiene nits — cache missing pipeline setting keys; `AbortController` and `sanitizeInput` fixes are done.

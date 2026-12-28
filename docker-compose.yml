@@ -3,6 +3,11 @@ services:
   postgres:
     image: docker.io/library/postgres:16-alpine
     container_name: palpal-postgres
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 512
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -24,7 +29,7 @@ services:
       start_period: 10s
     restart: unless-stopped
     networks:
-      - palpal-network
+      - data
 
   palpal-frontend:
     build:
@@ -33,6 +38,13 @@ services:
       args:
         - NEXT_TELEMETRY_DISABLED=${NEXT_TELEMETRY_DISABLED}
     container_name: palpal-frontend
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
     environment:
       - PORT=${APP_PORT:-3001}
       - NODE_ENV=${NODE_ENV:-production}
@@ -60,11 +72,22 @@ services:
       start_period: 30s
     restart: unless-stopped
     networks:
-      - palpal-network
+      - web
 
   palpal-worker-gateway:
     image: docker.io/library/nginx:1.27-alpine@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
     container_name: palpal-worker-gateway
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - "/etc/nginx/conf.d:rw,mode=755"
+      - "/var/cache/nginx:rw,mode=755"
+      - "/run:rw,mode=755"
+      - "/tmp:rw,mode=1777"
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 256
     environment:
       - BLURB_API_KEY=${BLURB_API_KEY:?Set BLURB_API_KEY in .env}
       - CONDUCTOR_URL=${CONDUCTOR_URL:?Set CONDUCTOR_URL in .env}
@@ -88,13 +111,20 @@ services:
       start_period: 10s
     restart: unless-stopped
     networks:
-      - palpal-network
+      - web
 
   palpal-conductor:
     build:
       context: ./palpal-conductor
       dockerfile: Dockerfile
     container_name: palpal-conductor
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
     environment:
       - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL in .env}
       - BLURB_URL=${BLURB_URL:-}
@@ -126,11 +156,14 @@ services:
       start_period: 30s
     restart: unless-stopped
     networks:
-      - palpal-network
+      - data
+      - web
 
 volumes:
   postgres_data:
 
 networks:
-  palpal-network:
+  data:
+    driver: bridge
+  web:
     driver: bridge

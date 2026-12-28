@@ -50,14 +50,15 @@ export default function CommandPalette({
       setSearching(false);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setSearching(true);
     const timer = window.setTimeout(async () => {
       try {
         const results = await api<AdminSearchResults>(
           `/admin/search?q=${encodeURIComponent(q)}&limit=6`,
+          { signal: controller.signal },
         );
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setRemoteItems([
           ...results.episodes.map((episode) => ({
             id: `episode:${episode.id}`,
@@ -82,14 +83,14 @@ export default function CommandPalette({
           })),
         ]);
       } catch {
-        if (!cancelled) setRemoteItems([]);
+        if (!controller.signal.aborted) setRemoteItems([]);
       } finally {
-        if (!cancelled) setSearching(false);
+        if (!controller.signal.aborted) setSearching(false);
       }
     }, 220);
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
+      controller.abort();
     };
   }, [open, query, onOpenEpisode, onOpenPodcast, onOpenJob]);
 

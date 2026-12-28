@@ -626,7 +626,7 @@ export default function Home() {
             </button>
           </div>
           {!searchQuery && (
-            <p className="text-lg text-body max-w-xl mx-auto font-medium leading-relaxed mb-8">
+            <p className="text-lg max-w-xl mx-auto font-medium leading-relaxed mb-8">
               Search every word of your favorite podcasts
             </p>
           )}

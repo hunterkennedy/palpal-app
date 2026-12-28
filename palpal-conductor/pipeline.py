@@ -33,6 +33,8 @@ _scheduler = AsyncIOScheduler(
 _dispatch_wakeup = asyncio.Event()
 _dispatch_task: asyncio.Task | None = None
 _consecutive_failures = 0
+_AUTO_PAUSE_FAILURE_THRESHOLD = 5
+_CONSECUTIVE_FAILURES_KEY = "consecutive_failures"
 
 # Gates whether a worker can claim a 'process' job (see /worker/jobs/next).
 # Deliberately independent of the APScheduler instance below — pausing this
@@ -55,20 +57,39 @@ def wakeup_worker() -> None:
     _dispatch_wakeup.set()
 
 
+async def _persist_consecutive_failures(count: int) -> None:
+    """Persist the consecutive process-failure streak so it survives restarts."""
+    pool = db.get_pool()
+    await pool.execute(
+        """INSERT INTO settings (key, value) VALUES ($1, $2)
+           ON CONFLICT (key) DO UPDATE SET value=$2, updated_at=NOW()""",
+        _CONSECUTIVE_FAILURES_KEY, str(max(0, int(count))),
+    )
+
+
 async def _check_consecutive_failure(episode_id: str) -> None:
-    """Increment the failure counter and auto-pause processing if threshold is hit."""
+    """Increment the failure counter and auto-pause processing if threshold is hit.
+
+    The streak is persisted in settings so a conductor restart does not reset
+    the auto-pause safety net; each update is a single-row upsert.
+    """
     global _consecutive_failures, _processing_paused
     pool = db.get_pool()
     row = await pool.fetchrow("SELECT status FROM episodes WHERE id = $1::uuid", episode_id)
     if row and row["status"] == "failed":
         _consecutive_failures += 1
-        if _consecutive_failures >= 5:
+        if _consecutive_failures >= _AUTO_PAUSE_FAILURE_THRESHOLD:
             logger.warning("Auto-pausing processing after %d consecutive failures", _consecutive_failures)
             _processing_paused = True
             await _persist_processing_paused(True)
             _consecutive_failures = 0
+            await _persist_consecutive_failures(0)
+        else:
+            await _persist_consecutive_failures(_consecutive_failures)
     else:
-        _consecutive_failures = 0
+        if _consecutive_failures != 0:
+            _consecutive_failures = 0
+            await _persist_consecutive_failures(0)
 
 
 # --------------------------------------------------------------------------- #
@@ -314,11 +335,28 @@ def start_dispatch_worker() -> None:
     logger.info("Dispatch worker started")
 
 
-def stop_dispatch_worker() -> None:
+async def stop_dispatch_worker(timeout: float = 5.0) -> None:
+    """Cancel the dispatch loop and wait for it to finish (bounded by timeout)."""
     global _dispatch_task
-    if _dispatch_task:
-        _dispatch_task.cancel()
-        _dispatch_task = None
+    task = _dispatch_task
+    _dispatch_task = None
+    if task is None:
+        logger.info("Dispatch worker stopped")
+        return
+    if not task.done():
+        task.cancel()
+        done, pending = await asyncio.wait({task}, timeout=timeout)
+        if pending:
+            logger.warning("Dispatch worker did not stop within %.1fs", timeout)
+        elif task in done and not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.error("Dispatch worker exited with error: %s", exc)
+    elif not task.cancelled():
+        # Consume any exception so asyncio does not warn about it.
+        exc = task.exception()
+        if exc is not None:
+            logger.error("Dispatch worker exited with error: %s", exc)
     logger.info("Dispatch worker stopped")
 
 
@@ -869,15 +907,20 @@ async def reschedule_discovery(cron: str | None) -> str:
 
 
 async def start_scheduler() -> None:
-    global _processing_paused
+    global _processing_paused, _consecutive_failures
     pool = db.get_pool()
     rows = await pool.fetch(
         "SELECT key, value FROM settings WHERE key IN "
-        "('processing_paused', 'last_discovery_run', 'last_reclaim_run', 'discovery_schedule')"
+        "('processing_paused', 'consecutive_failures', 'last_discovery_run', "
+        "'last_reclaim_run', 'discovery_schedule')"
     )
     state = {row["key"]: row["value"] for row in rows}
 
     _processing_paused = state.get("processing_paused", "false").lower() == "true"
+    try:
+        _consecutive_failures = max(0, int(state.get(_CONSECUTIVE_FAILURES_KEY, "0")))
+    except (TypeError, ValueError):
+        _consecutive_failures = 0
     now = datetime.now(timezone.utc)
 
     def _next_run(last_key: str, **delta_kwargs) -> datetime:
@@ -915,8 +958,74 @@ async def start_scheduler() -> None:
     )
 
 
-def stop_scheduler() -> None:
-    _scheduler.shutdown(wait=False)
+def _scheduler_pending_futures() -> set:
+    pending: set = set()
+    executors = getattr(_scheduler, "_executors", None) or {}
+    if isinstance(executors, dict):
+        for executor in executors.values():
+            futures = getattr(executor, "_pending_futures", None) or ()
+            for future in futures:
+                if not getattr(future, "done", lambda: True)():
+                    pending.add(future)
+    return pending
+
+
+class _SchedulerShutdownAwaitable:
+    """Awaitable returned by ``stop_scheduler()`` so both sync and async callers work."""
+
+    def __init__(self, pending: set, timeout: float = 5.0):
+        self._pending = pending
+        self._timeout = timeout
+
+    def __await__(self):
+        return self._drain().__await__()
+
+    async def _drain(self) -> None:
+        # Let AsyncIOScheduler's call_soon_threadsafe shutdown callback run so it
+        # cancels pending job futures before we wait on them.
+        await asyncio.sleep(0)
+        waits = {
+            f for f in self._pending
+            if isinstance(f, asyncio.Future) and not f.done()
+        }
+        if not waits:
+            return
+        for future in waits:
+            future.cancel()
+        done, still_pending = await asyncio.wait(waits, timeout=self._timeout)
+        if still_pending:
+            logger.warning(
+                "%d scheduled job(s) did not stop within %.1fs",
+                len(still_pending), self._timeout,
+            )
+        for future in done:
+            if future.cancelled():
+                continue
+            try:
+                future.exception()
+            except Exception:
+                pass
+
+
+def stop_scheduler(timeout: float = 5.0) -> _SchedulerShutdownAwaitable:
+    """Ask APScheduler to shut down and cancel its pending job futures.
+
+    APScheduler's AsyncIOScheduler schedules shutdown on the event loop, so a
+    sync call starts shutdown immediately; optionally ``await`` the returned
+    awaitable (as the app lifespan does) to drain cancelled job futures.
+    """
+    pending = _scheduler_pending_futures()
+    if getattr(_scheduler, "running", False):
+        try:
+            _scheduler.shutdown(wait=False)
+        except Exception:
+            logger.exception("Failed to stop scheduler")
+    return _SchedulerShutdownAwaitable(pending, timeout)
+
+
+async def shutdown_scheduler(timeout: float = 5.0) -> None:
+    """Stop the scheduler and drain any in-flight scheduled jobs."""
+    await stop_scheduler(timeout=timeout)
 
 
 def is_processing_paused() -> bool:
@@ -958,5 +1067,6 @@ async def resume_processing() -> None:
     _consecutive_failures = 0
     _processing_paused = False
     await _persist_processing_paused(False)
+    await _persist_consecutive_failures(0)
     wakeup_worker()
     logger.info("Processing resumed via admin")

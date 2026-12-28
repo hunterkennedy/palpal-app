@@ -96,7 +96,7 @@ Generate strong random secrets (for example `openssl rand -hex 32`), then edit `
 podman compose up -d
 ```
 
-Three services come up:
+Four services come up:
 
 | Service | What it does | Default port |
 |---|---|---|
@@ -104,6 +104,10 @@ Three services come up:
 | `palpal-conductor` | Pipeline + worker API | `$CONDUCTOR_PORT` (default `8000`, localhost only) |
 | `palpal-worker-gateway` | Worker-only ingress holding `BLURB_API_KEY`; proxies `/api/worker/*` to conductor | `$WORKER_GATEWAY_PORT` (default `8002`, localhost only) |
 | `palpal-frontend` | Search UI + admin panel (no worker key) | `$APP_PORT` (default `3001`, localhost only) |
+
+Both compose files (`docker-compose.yml` and `docker-compose.prod.yml`) use the same network topology: a `data` bridge network for `postgres` + `palpal-conductor`, and a `web` bridge network for `palpal-conductor` + `palpal-frontend` + `palpal-worker-gateway`. Only conductor is attached to both, so frontend and gateway can resolve `palpal-conductor` but cannot resolve or connect to Postgres. All published ports bind to `127.0.0.1`; in the prod file Postgres has no host port at all.
+
+All services run with `no-new-privileges` and explicit memory, CPU, and PID limits (`postgres` 1 GB / 1 CPU / 512 PIDs; `palpal-conductor` and `palpal-frontend` 1 GB / 1 CPU / 256 PIDs; `palpal-worker-gateway` 128 MB / 0.5 CPU / 256 PIDs). Frontend and conductor drop all Linux capabilities. The worker gateway runs with a read-only root filesystem and writable tmpfs mounts for its rendered nginx config, cache, `/run`, and `/tmp`.
 
 Check everything started cleanly:
 
@@ -183,6 +187,20 @@ For logs:
 ```bash
 podman logs -f palpal-conductor
 ```
+
+### Backups
+
+Create a timestamped, gzip-compressed SQL dump of the running Postgres container:
+
+```bash
+scripts/backup-db.sh
+# Write somewhere else:
+BACKUP_DIR=/mnt/backups scripts/backup-db.sh
+# Show the planned output path without dumping:
+scripts/backup-db.sh --dry-run
+```
+
+Dumps default to `${XDG_DATA_HOME:-$HOME/.local/share}/palpal-backups` (mode `0600`, never inside the repo). The script runs `pg_dump` via `podman exec` as the container's Postgres user over the local socket, so it does not read or print database passwords. Override the container name with `POSTGRES_CONTAINER` if needed.
 
 ### Common failure patterns
 

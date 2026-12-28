@@ -8,6 +8,8 @@ import pipeline_settings as settings
 
 logger = logging.getLogger(__name__)
 
+_INSERT_BATCH_SIZE = 500
+
 
 class SourceRow(TypedDict):
     id: str
@@ -100,6 +102,11 @@ async def apply_discovery_results(
     orphaned_count = 0
     reactivated_count = 0
 
+    # Filter and prepare entries in source order. De-duplicate video_ids within
+    # this batch keeping the first occurrence, matching the old per-row
+    # INSERT ... ON CONFLICT DO NOTHING behavior where the first row wins.
+    prepared: list[dict] = []
+    seen_in_batch: set[str] = set()
     for entry in entries:
         video_id = entry.get("video_id")
         title = entry.get("title") or ""
@@ -118,6 +125,10 @@ async def apply_discovery_results(
         if any(excl in title.lower() for excl in title_exclude):
             continue
 
+        if video_id in seen_in_batch:
+            continue
+        seen_in_batch.add(video_id)
+
         duration: float | None = entry.get("duration")
         pub_date_str = entry.get("pub_date")
         pub_date = None
@@ -132,22 +143,61 @@ async def apply_discovery_results(
             f"Auto-blacklisted: duration {duration:.0f}s < minimum {min_duration}s"
             if should_blacklist else None
         )
+        prepared.append({
+            "video_id": video_id,
+            "title": title,
+            "publication_date": pub_date,
+            "duration": duration,
+            "blacklisted": should_blacklist,
+            "error_message": blacklist_reason,
+        })
 
-        row = await pool.fetchrow(
+    inserted_ids: dict[str, str] = {}
+    for start in range(0, len(prepared), _INSERT_BATCH_SIZE):
+        batch = prepared[start:start + _INSERT_BATCH_SIZE]
+        rows = await pool.fetch(
             """
             INSERT INTO episodes (source_id, video_id, title, publication_date, duration_seconds, blacklisted, error_message, status)
-            VALUES ($1::uuid, $2, $3, $4::date, $5, $6, $7, CASE WHEN $6 THEN 'blacklisted' ELSE 'discovered' END)
+            SELECT $1::uuid, v.video_id, v.title, v.publication_date, v.duration_seconds,
+                   v.blacklisted, v.error_message,
+                   CASE WHEN v.blacklisted THEN 'blacklisted' ELSE 'discovered' END
+            FROM unnest(
+                $2::text[], $3::text[], $4::date[], $5::double precision[],
+                $6::boolean[], $7::text[]
+            ) AS v(video_id, title, publication_date, duration_seconds, blacklisted, error_message)
             ON CONFLICT (source_id, video_id) DO NOTHING
-            RETURNING id::text
+            RETURNING id::text, video_id
             """,
-            source_id, video_id, title, pub_date, duration, should_blacklist, blacklist_reason,
+            source_id,
+            [row["video_id"] for row in batch],
+            [row["title"] for row in batch],
+            [row["publication_date"] for row in batch],
+            [
+                None if row["duration"] is None else float(row["duration"])
+                for row in batch
+            ],
+            [row["blacklisted"] for row in batch],
+            [row["error_message"] for row in batch],
         )
-        if row:
-            if should_blacklist:
-                auto_blacklisted += 1
-                logger.info(f"Auto-blacklisted '{title}' ({duration:.0f}s < {min_duration}s min)")
-            else:
-                new_episodes.append(NewEpisode(episode_id=row["id"], video_id=video_id))
+        for row in rows or []:
+            inserted_ids[row["video_id"]] = row["id"]
+
+    # Rebuild results in source order (RETURNING order is not guaranteed).
+    for row in prepared:
+        episode_id = inserted_ids.get(row["video_id"])
+        if episode_id is None:
+            continue
+        if row["blacklisted"]:
+            auto_blacklisted += 1
+            title = row["title"]
+            duration = row["duration"]
+            logger.info(
+                f"Auto-blacklisted '{title}' ({duration:.0f}s < {min_duration}s min)"
+            )
+        else:
+            new_episodes.append(
+                NewEpisode(episode_id=episode_id, video_id=row["video_id"])
+            )
 
     logger.info(
         f"Source {source_id}: {len(new_episodes)} new episodes inserted"

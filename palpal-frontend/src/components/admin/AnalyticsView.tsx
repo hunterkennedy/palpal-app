@@ -290,21 +290,25 @@ export default function AnalyticsView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const result = await api<AnalyticsData>(`/admin/analytics?days=${days}`);
+      const result = await api<AnalyticsData>(`/admin/analytics?days=${days}`, { signal });
+      if (signal?.aborted) return;
       setData(result);
     } catch (err) {
+      if (signal?.aborted) return;
       setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [days]);
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   const activeDays = useMemo(

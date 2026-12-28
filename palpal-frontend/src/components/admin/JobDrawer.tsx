@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useAdmin } from './AdminContext';
 import { api } from './api';
-import { useFocusTrap } from './useFocusTrap';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import type { Job } from './types';
 import {
   Badge,
@@ -50,23 +50,23 @@ export default function JobDrawer({
       setError(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
-    api<Job>(`/admin/jobs/${jobId}`)
+    api<Job>(`/admin/jobs/${jobId}`, { signal: controller.signal })
       .then((data) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setJob(data);
           setError(null);
         }
       })
       .catch((err: Error) => {
-        if (!cancelled) setError(err.message);
+        if (!controller.signal.aborted) setError(err.message);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [jobId, refreshKey]);
 

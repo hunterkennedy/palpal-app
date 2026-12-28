@@ -180,7 +180,7 @@ export default function SearchResultCard({
           </div>
 
           {hit.publication_date && (
-            <div className="flex items-center gap-1 text-meta text-sm">
+            <div className="flex items-center gap-1 text-meta">
               <Calendar className="w-3 h-3" />
               <span>{formatPublicationDate(hit.publication_date)}</span>
             </div>
@@ -191,7 +191,7 @@ export default function SearchResultCard({
           {hit.text_highlighted ? (
             <p
               id={`result-${groupKey}-${index}-content`}
-              className="text-body leading-relaxed [&_mark]:bg-orange-500 [&_mark]:text-white [&_mark]:px-1 [&_mark]:rounded"
+              className="text-body [&_mark]:bg-orange-500 [&_mark]:text-white [&_mark]:px-1 [&_mark]:rounded"
               dangerouslySetInnerHTML={{
                 __html: sanitizeHighlight(hit.text_highlighted),
               }}
@@ -199,7 +199,7 @@ export default function SearchResultCard({
           ) : (
             <p
               id={`result-${groupKey}-${index}-content`}
-              className="text-body leading-relaxed"
+              className="text-body"
             >
               {hit.text}
             </p>
@@ -308,7 +308,7 @@ export default function SearchResultCard({
       )}
       {isExpanded && !contextData && isLoadingContext && (
         <div
-          className="mt-4 border-t pt-4 flex items-center justify-center py-6"
+          className="mt-4 border-t flex items-center justify-center py-6"
           style={{ borderColor: 'var(--border-primary)' }}
         >
           <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-muted)' }} />
@@ -316,7 +316,7 @@ export default function SearchResultCard({
       )}
       {isExpanded && !contextData && !isLoadingContext && contextFailed && (
         <div
-          className="mt-4 border-t pt-4 flex flex-col sm:flex-row items-center justify-center gap-3 py-6 text-sm"
+          className="mt-4 border-t flex flex-col sm:flex-row items-center justify-center gap-3 py-6 text-sm"
           style={{ borderColor: 'var(--border-primary)', color: 'var(--text-muted)' }}
         >
           <span>Could not load episode context.</span>

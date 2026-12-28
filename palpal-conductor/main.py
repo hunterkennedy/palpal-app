@@ -1,5 +1,6 @@
 import asyncio
 import csv
+import inspect
 import io
 import json
 import logging
@@ -90,6 +91,95 @@ class _SearchFilter(logging.Filter):
         return "GET /search" not in record.getMessage()
 
 
+BACKGROUND_TASK_SHUTDOWN_TIMEOUT = 10.0
+_background_tasks: set[asyncio.Future] = set()
+
+
+def _on_background_task_done(task: asyncio.Future) -> None:
+    _background_tasks.discard(task)
+    if task.cancelled():
+        return
+    try:
+        exc = task.exception()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.error("Background task %s raised while retrieving result: %s", _task_name(task), exc)
+        return
+    if exc is not None:
+        logger.error(
+            "Background task %s failed: %s",
+            _task_name(task),
+            exc,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+
+
+def _task_name(task) -> str:
+    get_name = getattr(task, "get_name", None)
+    if callable(get_name):
+        try:
+            return str(get_name())
+        except Exception:
+            pass
+    return repr(task)
+
+
+def spawn_background_task(coro, *, name: str) -> asyncio.Task | None:
+    """Create and track a named background task with strong references.
+
+    The done callback removes the task from the registry and logs any unhandled
+    exception so fire-and-forget tasks do not disappear silently.
+    """
+    task = asyncio.create_task(coro)
+    if task is None:
+        # Test doubles may monkeypatch asyncio.create_task to return None after
+        # consuming/closing the coroutine.
+        return None
+    set_name = getattr(task, "set_name", None)
+    if callable(set_name):
+        set_name(name)
+    if isinstance(task, asyncio.Future):
+        _background_tasks.add(task)
+        task.add_done_callback(_on_background_task_done)
+    return task
+
+
+async def shutdown_background_tasks(timeout: float | None = None) -> None:
+    """Cancel and await all outstanding tracked background tasks."""
+    limit = BACKGROUND_TASK_SHUTDOWN_TIMEOUT if timeout is None else timeout
+    tasks = [
+        task for task in list(_background_tasks)
+        if isinstance(task, asyncio.Future) and not task.done()
+    ]
+    if not tasks:
+        return
+    for task in tasks:
+        task.cancel()
+    done, pending = await asyncio.wait(tasks, timeout=limit)
+    _background_tasks.difference_update(done)
+    for task in pending:
+        logger.warning(
+            "Background task %s did not finish within %.1fs of shutdown",
+            _task_name(task), limit,
+        )
+    for task in done:
+        if task.cancelled():
+            continue
+        try:
+            task.exception()
+        except Exception:
+            pass
+
+
+def get_background_task_status() -> dict:
+    active = [t for t in _background_tasks if isinstance(t, asyncio.Future) and not t.done()]
+    return {"active": len(active), "names": sorted(_task_name(t) for t in active)}
+
+
+async def _maybe_await(value) -> None:
+    if inspect.isawaitable(value):
+        await value
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_startup_config()
@@ -108,16 +198,36 @@ async def lifespan(app: FastAPI):
     await db.init_pool()
     logger.info("DB pool initialised")
     await run_migrations()
+    await recover_interrupted_rechunk_runs()
     await recover_interrupted_downloads()
     await start_scheduler()
     start_dispatch_worker()
     admin_events.start_listener()
-    yield
-    await admin_events.stop_listener()
-    stop_dispatch_worker()
-    stop_scheduler()
-    await db.close_pool()
-    logger.info("Shutdown complete")
+    try:
+        yield
+    finally:
+        try:
+            await _maybe_await(admin_events.stop_listener())
+        except Exception:
+            logger.exception("Error stopping admin event listener")
+        try:
+            await _maybe_await(stop_dispatch_worker())
+        except Exception:
+            logger.exception("Error stopping dispatch worker")
+        try:
+            await _maybe_await(stop_scheduler())
+        except Exception:
+            logger.exception("Error stopping scheduler")
+        try:
+            await shutdown_background_tasks()
+        except Exception:
+            logger.exception("Error draining background tasks")
+        try:
+            await recover_interrupted_rechunk_runs()
+        except Exception:
+            logger.exception("Error marking interrupted rechunk runs")
+        await db.close_pool()
+        logger.info("Shutdown complete")
 
 
 app = FastAPI(title="palpal-conductor", lifespan=lifespan)
@@ -488,13 +598,14 @@ async def trigger_discovery(
     dry_run: bool = Query(False, description="Scrape and summarise only; do not apply results"),
 ):
     """Manually trigger a discovery run (optionally scoped to one podcast or source)."""
-    asyncio.create_task(
+    spawn_background_task(
         run_discovery(
             podcast_id=podcast_id,
             auto_queue=auto_queue,
             source_id=source_id,
             dry_run=dry_run,
-        )
+        ),
+        name=f"discovery-trigger:{source_id or podcast_id or 'all'}",
     )
     await _audit(
         "discovery.trigger", target_type="discovery",
@@ -603,6 +714,41 @@ async def apply_source_url(source_id: str, body: dict):
 async def scheduler_status():
     """Current scheduler state and job next-run times."""
     return get_scheduler_status()
+
+
+@app.get("/admin/rechunk/status", tags=["admin"], dependencies=[Depends(verify_admin_token)])
+async def rechunk_status():
+    """Latest persisted rechunk run progress (and its fields at top level)."""
+    pool = db.get_pool()
+    row = await pool.fetchrow(
+        """
+        SELECT id, status, total, queued, completed, failed, skipped,
+               target_words, podcast_id, started_at, finished_at, error
+        FROM rechunk_runs
+        ORDER BY id DESC
+        LIMIT 1
+        """
+    )
+    if not row:
+        empty = {
+            "id": None,
+            "status": "idle",
+            "total": 0,
+            "queued": 0,
+            "completed": 0,
+            "failed": 0,
+            "skipped": 0,
+            "target_words": None,
+            "podcast_id": None,
+            "started_at": None,
+            "finished_at": None,
+            "error": None,
+        }
+        return {**empty, "run": None}
+    data = dict(row)
+    data["started_at"] = _iso(data.get("started_at"))
+    data["finished_at"] = _iso(data.get("finished_at"))
+    return {**data, "run": data}
 
 
 @app.post("/admin/scheduler/pause", tags=["admin"], dependencies=[Depends(verify_admin_token)])
@@ -2169,6 +2315,87 @@ async def retranscribe_episode(episode_id: str):
     return {"status": "retranscribing", "episode_id": episode_id, "audit_id": audit_id}
 
 
+async def recover_interrupted_rechunk_runs() -> int:
+    """Mark rechunk runs left 'running' by a previous conductor process as interrupted."""
+    pool = db.get_pool()
+    result = await pool.execute(
+        """
+        UPDATE rechunk_runs
+        SET status = 'interrupted',
+            finished_at = COALESCE(finished_at, now()),
+            error = COALESCE(error, 'Conductor restarted before rechunk run finished')
+        WHERE status = 'running'
+        """
+    )
+    try:
+        n = int(str(result).split()[-1])
+    except (ValueError, IndexError, AttributeError):
+        n = 0
+    if n:
+        logger.warning("Rechunk recovery: marked %d interrupted run(s)", n)
+    return n
+
+
+async def _create_rechunk_run(total: int, target_words: int, podcast_id: str | None) -> int | None:
+    pool = db.get_pool()
+    value = await pool.fetchval(
+        """
+        INSERT INTO rechunk_runs
+            (status, total, queued, target_words, podcast_id, finished_at)
+        VALUES
+            ($1, $2, $3, $4, $5, CASE WHEN $2 = 0 THEN now() ELSE NULL END)
+        RETURNING id
+        """,
+        "completed" if total == 0 else "running",
+        total,
+        total,
+        target_words,
+        podcast_id,
+    )
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+async def _record_rechunk_progress(
+    run_id: int | None,
+    *,
+    completed: int = 0,
+    failed: int = 0,
+    skipped: int = 0,
+) -> None:
+    """Atomically advance one rechunk run's counters and finalize it when done."""
+    if run_id is None:
+        return
+    try:
+        pool = db.get_pool()
+        await pool.execute(
+            """
+            UPDATE rechunk_runs
+            SET completed = completed + $2,
+                failed    = failed + $3,
+                skipped   = skipped + $4,
+                finished_at = CASE
+                    WHEN completed + $2 + failed + $3 + skipped + $4 >= total
+                    THEN now()
+                    ELSE finished_at
+                END,
+                status = CASE
+                    WHEN completed + $2 + failed + $3 + skipped + $4 >= total
+                    THEN CASE WHEN failed + $3 > 0 THEN 'failed' ELSE 'completed' END
+                    ELSE 'running'
+                END
+            WHERE id = $1
+            """,
+            run_id, completed, failed, skipped,
+        )
+    except Exception as exc:
+        logger.warning("Failed to record rechunk progress for run %s: %s", run_id, exc)
+
+
 @app.post("/admin/episodes/rechunk", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def rechunk_all_episodes(
     podcast_id: str | None = Query(None),
@@ -2197,6 +2424,10 @@ async def rechunk_all_episodes(
     if dry_run:
         return {"queued": len(rows), "target_words": target_words, "dry_run": True}
 
+    run_id = await _create_rechunk_run(len(rows), target_words, podcast_id)
+    if run_id is None:
+        logger.warning("Rechunk: could not create persisted run record; progress will not be tracked")
+
     sem = asyncio.Semaphore(4)
 
     async def _rechunk(episode_id: str) -> None:
@@ -2206,19 +2437,29 @@ async def rechunk_all_episodes(
                 transcript = await b2_download_transcript(episode_id)
                 if not transcript:
                     logger.warning("rechunk: no transcript in B2 for episode %s, skipping", episode_id)
+                    await _record_rechunk_progress(run_id, skipped=1)
                     return
                 await process_transcript(episode_id, transcript, target_words=target_words)
+                await _record_rechunk_progress(run_id, completed=1)
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 logger.error("rechunk failed for episode %s: %s", episode_id, exc)
+                await _record_rechunk_progress(run_id, failed=1)
 
     for row in rows:
-        asyncio.create_task(_rechunk(row["id"]))
+        spawn_background_task(_rechunk(row["id"]), name=f"rechunk:{row['id']}")
 
     await _audit(
         "episodes.rechunk", target_type="episode-set",
-        detail={"podcast_id": podcast_id, "queued": len(rows), "target_words": target_words},
+        detail={
+            "podcast_id": podcast_id,
+            "queued": len(rows),
+            "target_words": target_words,
+            "run_id": run_id,
+        },
     )
-    return {"queued": len(rows), "target_words": target_words}
+    return {"queued": len(rows), "target_words": target_words, "run_id": run_id}
 
 
 @app.post("/admin/episodes/process-discovered", tags=["admin"], dependencies=[Depends(verify_admin_token)])

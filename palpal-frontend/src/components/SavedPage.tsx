@@ -148,7 +148,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
           Saved Chunks
         </h1>
         <div className="flex items-center justify-between">
-          <p className="text-xl text-body">
+          <p className="text-xl leading-relaxed">
             {savedChunks.length} saved chunk{savedChunks.length !== 1 ? 's' : ''} stored only in this browser — not synced or backed up
           </p>
           {savedChunks.length > 0 && (
@@ -311,7 +311,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                     if (ctx.loading && !ctx.data) {
                       return (
                         <div
-                          className="mt-4 border-t pt-4 flex items-center justify-center py-6"
+                          className="mt-4 border-t flex items-center justify-center py-6"
                           style={{ borderColor: 'var(--border-primary)' }}
                         >
                           <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-muted)' }} />
