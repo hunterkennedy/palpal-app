@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -495,7 +495,7 @@ async def test_search_placeholders_get_and_admin_update(monkeypatch):
 @pytest.mark.asyncio
 async def test_whats_new_list_create_and_delete(monkeypatch):
     monkeypatch.setenv("CONDUCTOR_ADMIN_KEY", "admin-secret")
-    now = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     rows = [{"id": 1, "content": "hello", "posted_at": now}]
     pool = FakePool(fetch_results=[rows, rows], execute_result="INSERT 0 1")
     monkeypatch.setattr(main.db, "get_pool", lambda: pool)

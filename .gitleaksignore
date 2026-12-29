@@ -1,0 +1,9 @@
+44bc388f99c77512043e2f5c443e2d2420165e38:palpal-conductor/tests/conftest.py:generic-api-key:12
+44bc388f99c77512043e2f5c443e2d2420165e38:palpal-conductor/tests/test_hardening.py:generic-api-key:19
+44bc388f99c77512043e2f5c443e2d2420165e38:palpal-conductor/tests/test_secret_files.py:generic-api-key:151
+44bc388f99c77512043e2f5c443e2d2420165e38:palpal-conductor/tests/test_secret_files.py:generic-api-key:233
+44bc388f99c77512043e2f5c443e2d2420165e38:palpal-conductor/tests/test_secret_files.py:generic-api-key:236
+44bc388f99c77512043e2f5c443e2d2420165e38:palpal-conductor/tests/test_source_urls.py:generic-api-key:20
+fa432da02a92074eea4448eb61233278f70f5cc3:DEPLOY.md:generic-api-key:125
+4d91fcbc96a09aa7b9681e66025242e0c961ba28:palpal-frontend/README.md:curl-auth-header:120
+4d91fcbc96a09aa7b9681e66025242e0c961ba28:palpal-frontend/README.md:curl-auth-header:150

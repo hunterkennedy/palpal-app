@@ -59,9 +59,7 @@ def _whats_new_payload(rows) -> list[dict]:
 
 async def _list_whats_new() -> list[dict]:
     pool = db.get_pool()
-    rows = await pool.fetch(
-        "SELECT id, content, posted_at FROM whats_new ORDER BY posted_at DESC"
-    )
+    rows = await pool.fetch("SELECT id, content, posted_at FROM whats_new ORDER BY posted_at DESC")
     return _whats_new_payload(rows)
 
 
@@ -71,9 +69,7 @@ async def whats_new():
     return await _list_whats_new()
 
 
-@router.post(
-    "/admin/whats-new", tags=["admin"], dependencies=[Depends(verify_admin_token)]
-)
+@router.post("/admin/whats-new", tags=["admin"], dependencies=[Depends(verify_admin_token)])
 async def create_whats_new(body: WhatsNewCreateRequest):
     """Create a new What's New entry."""
     pool = db.get_pool()

@@ -49,7 +49,7 @@ test('about page renders and every script carries the matching CSP nonce', async
   await expectEveryScriptHasHeaderNonce(page, csp!);
 
   await expect(page.getByRole('heading', { level: 1, name: 'About palpal' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'The Story' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Search Tips' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Privacy Policy' }).first()).toBeVisible();
 });
 
