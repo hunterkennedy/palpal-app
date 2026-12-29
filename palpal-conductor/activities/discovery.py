@@ -196,6 +196,42 @@ async def apply_discovery_results(
         for row in rows or []:
             inserted_ids[row["video_id"]] = row["id"]
 
+    # Refresh titles for existing episodes whose source title changed. New
+    # episodes just inserted are unchanged here because their titles already
+    # match. Keep transcript_chunks in sync so search stays consistent and the
+    # FTS trigger recomputes search_vector with the new episode title.
+    titles_updated = 0
+    for start in range(0, len(prepared), _INSERT_BATCH_SIZE):
+        batch = prepared[start : start + _INSERT_BATCH_SIZE]
+        updated = await pool.fetchval(
+            """
+            WITH updated AS (
+                UPDATE episodes e
+                SET title = v.title
+                FROM unnest($2::text[], $3::text[]) AS v(video_id, title)
+                WHERE e.source_id = $1::uuid
+                  AND e.video_id = v.video_id
+                  AND e.title IS DISTINCT FROM v.title
+                RETURNING e.id, e.title
+            ),
+            synced_chunks AS (
+                UPDATE transcript_chunks tc
+                SET episode_title = updated.title
+                FROM updated
+                WHERE tc.episode_id = updated.id
+                  AND tc.episode_title IS DISTINCT FROM updated.title
+                RETURNING 1
+            )
+            SELECT (SELECT count(*) FROM updated)::int
+            """,
+            source_id,
+            [row["video_id"] for row in batch],
+            [row["title"] for row in batch],
+        )
+        titles_updated += int(updated or 0)
+    if titles_updated:
+        logger.info(f"Source {source_id}: updated {titles_updated} episode title(s)")
+
     # Rebuild results in source order (RETURNING order is not guaranteed).
     for row in prepared:
         episode_id = inserted_ids.get(row["video_id"])

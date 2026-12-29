@@ -292,3 +292,31 @@ async def test_apply_discovery_results_counts_only_inserted_conflict_misses(monk
     assert new_episodes == [{"episode_id": "ep-new", "video_id": "brand-new"}]
     assert reactivated == 2
     assert len(pool.fetch_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_apply_discovery_results_refreshes_existing_titles_and_chunks(monkeypatch):
+    async def fake_get_int(key, default=0):
+        return 0
+
+    monkeypatch.setattr(discovery.settings, "get_int", fake_get_int)
+    entries = [
+        {"video_id": "v1", "title": "#332 - Corrected Title", "duration": 100},
+        {"video_id": "v2", "title": "#331 - Unchanged Title", "duration": 100},
+    ]
+    # Insert returns nothing because both episodes already exist; the title
+    # sync reports one updated episode.
+    pool = FakePool(fetch_results=[[]], fetchval_results=[1], execute_result="UPDATE 0")
+    monkeypatch.setattr(discovery.db, "get_pool", lambda: pool)
+
+    new_episodes, reactivated = await apply_discovery_results("src-1", {}, entries)
+    assert new_episodes == []
+    assert reactivated == 0
+    assert len(pool.fetchval_calls) == 1
+    sql, args = pool.fetchval_calls[0]
+    assert "UPDATE episodes e" in sql
+    assert "SET title = v.title" in sql
+    assert "AND e.title IS DISTINCT FROM v.title" in sql
+    assert "UPDATE transcript_chunks tc" in sql
+    assert "SET episode_title = updated.title" in sql
+    assert args == ("src-1", ["v1", "v2"], ["#332 - Corrected Title", "#331 - Unchanged Title"])
