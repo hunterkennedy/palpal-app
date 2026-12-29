@@ -3,6 +3,7 @@ import {
   checkHealth,
   getChunks,
   getPodcasts,
+  getWhatsNew,
   searchChunks,
 } from './conductor';
 
@@ -122,6 +123,26 @@ describe('conductor server client', () => {
 
     vi.mocked(fetch).mockResolvedValue(new Response('', { status: 502 }));
     await expect(checkHealth()).rejects.toThrow('/health error: 502');
+  });
+
+  it('fetches whats-new entries and handles failures', async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse([
+      { id: 1, content: 'hello', posted_at: '2026-01-01T00:00:00+00:00' },
+    ]));
+    const entries = await getWhatsNew();
+    expect(entries).toHaveLength(1);
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(new URL(url).pathname).toBe('/whats-new');
+    expect(init.next).toEqual({ revalidate: 60, tags: ['whats-new'] });
+
+    vi.mocked(fetch).mockResolvedValue(new Response('', { status: 503 }));
+    expect(await getWhatsNew()).toEqual([]);
+
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ not: 'an array' }));
+    expect(await getWhatsNew()).toEqual([]);
+
+    vi.mocked(fetch).mockRejectedValue(new Error('network'));
+    expect(await getWhatsNew()).toEqual([]);
   });
 
   it('rejects malformed upstream response shapes', async () => {

@@ -14,6 +14,7 @@ export const CACHE_TAGS = {
   search: 'search',
   chunks: 'chunks',
   placeholders: 'placeholders',
+  whatsNew: 'whats-new',
 } as const;
 
 export type CacheTag = (typeof CACHE_TAGS)[keyof typeof CACHE_TAGS];
@@ -23,6 +24,7 @@ const ALL_PUBLIC_TAGS: readonly CacheTag[] = [
   CACHE_TAGS.search,
   CACHE_TAGS.chunks,
   CACHE_TAGS.placeholders,
+  CACHE_TAGS.whatsNew,
 ];
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -47,6 +49,8 @@ export function tagsForAdminMutation(path: readonly string[], method: string): C
       return [CACHE_TAGS.search, CACHE_TAGS.chunks];
     case 'search-placeholders':
       return [CACHE_TAGS.placeholders];
+    case 'whats-new':
+      return [CACHE_TAGS.whatsNew];
     case 'audit':
       // Undo can restore any prior admin mutation.
       return [...ALL_PUBLIC_TAGS];

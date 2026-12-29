@@ -7,7 +7,7 @@ export const VIEW_META: Record<ViewKey, { title: string; subtitle: string }> = {
   episodes: { title: 'Episodes', subtitle: 'Search, inspect, and act on every episode' },
   jobs: { title: 'Jobs', subtitle: 'The worker queue and complete job history' },
   podcasts: { title: 'Podcasts', subtitle: 'Sources, ordering, and per-podcast controls' },
-  content: { title: 'Content', subtitle: 'Search bar placeholders' },
+  content: { title: 'Content', subtitle: "What's New entries and search bar placeholders" },
   audit: { title: 'Audit log', subtitle: 'Admin actions, targets, and safe undo' },
   settings: { title: 'Settings', subtitle: 'Pipeline behaviour, scheduler, and danger zone' },
 };

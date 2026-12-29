@@ -486,6 +486,12 @@ export interface JobHistoryFilters {
   pageSize: number;
 }
 
+export interface WhatsNewEntry {
+  id: number;
+  content: string;
+  posted_at: string;
+}
+
 export interface Bumps {
   overview: number;
   episodes: number;

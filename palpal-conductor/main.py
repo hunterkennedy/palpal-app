@@ -183,11 +183,14 @@ from routers.admin_settings import (
     update_pipeline_settings,
 )
 from routers.admin_system import (
+    create_whats_new,
+    delete_whats_new,
     get_search_placeholders,
     health,
     health_live,
     health_ready,
     set_search_placeholders,
+    whats_new,
 )
 from routers.public import (
     _CHUNK_FIELDS,

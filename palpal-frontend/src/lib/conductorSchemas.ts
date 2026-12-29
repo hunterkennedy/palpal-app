@@ -69,3 +69,11 @@ export const conductorPodcastsResponseSchema = z.array(conductorPodcastSchema);
 export const conductorHealthSchema = z.object({
   status: z.string().min(1),
 });
+
+export const conductorWhatsNewEntrySchema = z.object({
+  id: z.number().int(),
+  content: z.string(),
+  posted_at: z.string(),
+});
+
+export const conductorWhatsNewResponseSchema = z.array(conductorWhatsNewEntrySchema);

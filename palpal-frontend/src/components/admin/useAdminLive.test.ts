@@ -6,6 +6,7 @@ describe('admin live invalidation mapping', () => {
     expect(bumpKeysForTables(['job_events'])).toEqual(['jobs']);
     expect(bumpKeysForTables(['admin_audit'])).toEqual(['audit']);
     expect(bumpKeysForTables(['worker_heartbeats'])).toEqual(['overview']);
+    expect(bumpKeysForTables(['whats_new'])).toEqual(['content']);
     expect(bumpKeysForTables(['episodes']).sort()).toEqual(['episodes', 'overview']);
   });
 

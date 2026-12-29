@@ -13,6 +13,7 @@ import type {
   Overview,
   Podcast,
   ViewKey,
+  WhatsNewEntry,
 } from './types';
 import { useAdminLive, type BumpKey } from './useAdminLive';
 import type { ToastFn } from './useToasts';
@@ -47,6 +48,7 @@ export function useAdminConsoleData({
   const [episodePage, setEpisodePage] = useState<EpisodePage | null>(null);
   const [jobsPage, setJobsPage] = useState<JobsPage | null>(null);
   const [jobHistory, setJobHistory] = useState<JobHistoryPage | null>(null);
+  const [updates, setUpdates] = useState<WhatsNewEntry[] | null>(null);
   const [placeholders, setPlaceholders] = useState<string[] | null>(null);
   const [attentionData, setAttentionData] = useState<AttentionData | null>(null);
   const [attentionLoading, setAttentionLoading] = useState(false);
@@ -319,9 +321,15 @@ export function useAdminConsoleData({
     if (view !== 'content') return;
     const controller = new AbortController();
     setContentLoading(true);
-    api<string[]>('/search-placeholders?fresh=1', { signal: controller.signal })
-      .then((placeholderItems) => {
-        if (!controller.signal.aborted) setPlaceholders(placeholderItems);
+    Promise.all([
+      api<WhatsNewEntry[]>('/whats-new?fresh=1', { signal: controller.signal }),
+      api<string[]>('/search-placeholders?fresh=1', { signal: controller.signal }),
+    ])
+      .then(([entries, placeholderItems]) => {
+        if (!controller.signal.aborted) {
+          setUpdates(entries);
+          setPlaceholders(placeholderItems);
+        }
       })
       .catch((error: Error) => {
         if (!controller.signal.aborted) {
@@ -347,6 +355,7 @@ export function useAdminConsoleData({
     jobsLoading,
     jobHistory,
     historyLoading,
+    updates,
     placeholders,
     contentLoading,
     attentionData,

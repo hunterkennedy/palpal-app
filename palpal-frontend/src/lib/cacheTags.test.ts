@@ -36,11 +36,13 @@ describe('admin mutation cache tag mapping', () => {
 
   it('maps placeholders and audit undo separately', () => {
     expect(tagsForAdminMutation(['search-placeholders'], 'PUT')).toEqual(['placeholders']);
+    expect(tagsForAdminMutation(['whats-new'], 'POST')).toEqual(['whats-new']);
     expect(tagsForAdminMutation(['audit', '4', 'undo'], 'POST').sort()).toEqual([
       'chunks',
       'placeholders',
       'podcasts',
       'search',
+      'whats-new',
     ]);
   });
 

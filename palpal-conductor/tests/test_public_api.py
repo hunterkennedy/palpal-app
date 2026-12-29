@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -490,6 +490,40 @@ async def test_search_placeholders_get_and_admin_update(monkeypatch):
         assert pool.execute_calls[0][1][0] == json.dumps(["new one", "new two"])
     finally:
         main._placeholders_cache = None
+
+
+@pytest.mark.asyncio
+async def test_whats_new_list_create_and_delete(monkeypatch):
+    monkeypatch.setenv("CONDUCTOR_ADMIN_KEY", "admin-secret")
+    now = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    rows = [{"id": 1, "content": "hello", "posted_at": now}]
+    pool = FakePool(fetch_results=[rows, rows], execute_result="INSERT 0 1")
+    monkeypatch.setattr(main.db, "get_pool", lambda: pool)
+    headers = {"Authorization": "Bearer admin-secret"}
+    async with client() as c:
+        listed = await c.get("/whats-new")
+        created = await c.post(
+            "/admin/whats-new",
+            json={"content": "  new entry  "},
+            headers=headers,
+        )
+        blank = await c.post(
+            "/admin/whats-new",
+            json={"content": "   "},
+            headers=headers,
+        )
+    assert listed.status_code == 200
+    assert listed.json()[0]["content"] == "hello"
+    assert listed.json()[0]["posted_at"].startswith("2026-01-02T03:04:05")
+    assert created.status_code == 200
+    assert pool.execute_calls[0][1] == ("new entry",)
+    assert blank.status_code == 422
+
+    missing_pool = FakePool(execute_result="DELETE 0")
+    monkeypatch.setattr(main.db, "get_pool", lambda: missing_pool)
+    async with client() as c:
+        missing = await c.delete("/admin/whats-new/99", headers=headers)
+    assert missing.status_code == 404
 
 
 @pytest.mark.asyncio

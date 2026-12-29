@@ -209,3 +209,14 @@ SearchPlaceholdersBody = Annotated[
     list[Annotated[str, Field(max_length=200)]],
     Field(max_length=100),
 ]
+
+
+class WhatsNewCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=10000)
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _strip_content(cls, value):
+        return value.strip() if isinstance(value, str) else value

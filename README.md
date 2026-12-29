@@ -245,7 +245,7 @@ as things happen instead of on a polling timer.
 - **Podcasts** — podcast metadata, drag-free ordering, and per-source config
   (URL, site, title exclusions, enabled state, last discovery result). Run
   discovery for one source, one podcast, or everything.
-- **Content** — the rotating search-bar placeholders.
+- **Content** — What's New entries and the rotating search-bar placeholders.
 - **Settings** — auto-discovery/auto-download, duration floor, chunk size,
   scheduler state, re-chunking, and job-history cleanup.
 

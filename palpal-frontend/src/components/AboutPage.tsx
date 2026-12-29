@@ -1,11 +1,26 @@
+'use client';
+
+import { useState } from 'react';
 import Image from 'next/image';
-import Link from 'next/link';
+import { ChevronDown, Megaphone } from 'lucide-react';
+import sanitizeHtml from 'sanitize-html';
 import PageViewTracker from '@/components/PageViewTracker';
 import { GithubIcon } from '@/components/GithubIcon';
+import type { WhatsNewEntry } from '@/lib/conductor';
 
 const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? 'contact@palpal.app';
 
-export default function AboutPage() {
+function formatDate(iso: string): string {
+  return new Date(iso).toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+}
+
+export default function AboutPage({ entries }: { entries: WhatsNewEntry[] }) {
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+
   return (
     <div>
       <PageViewTracker action="about" />
@@ -20,84 +35,63 @@ export default function AboutPage() {
       <div className="section-container">
         {/* What's New */}
         <section>
-          <div className="card-primary">
-            <h2 className="heading-secondary">What&apos;s New</h2>
-            <div className="text-body space-y-4">
-              <div>
-                <div className="text-meta mb-1">October 30, 2026</div>
-                <p>Added Those Good Old Fashioned Values. Episodes should begin in soon.</p>
+          <div
+            className={`card-primary ${whatsNewOpen ? '' : 'cursor-pointer'}`}
+            onClick={() => {
+              if (!whatsNewOpen) setWhatsNewOpen(true);
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setWhatsNewOpen(open => !open)}
+              aria-expanded={whatsNewOpen}
+              aria-controls="whats-new-content"
+              className="w-full flex items-center justify-between text-left cursor-pointer"
+            >
+              <h2 className="heading-secondary mb-0 flex items-center gap-2">
+                <Megaphone
+                  className="w-5 h-5"
+                  style={{ color: 'var(--accent-primary)' }}
+                  aria-hidden="true"
+                />
+                What&apos;s New
+              </h2>
+              <ChevronDown
+                className={`w-5 h-5 transition-transform duration-200 ${whatsNewOpen ? 'rotate-180' : ''}`}
+                style={{ color: 'var(--text-muted)' }}
+                aria-hidden="true"
+              />
+            </button>
+            {whatsNewOpen && (
+              <div id="whats-new-content" className="text-body space-y-4 mt-4">
+                {entries.length === 0 ? (
+                  <p>Nothing to show yet.</p>
+                ) : (
+                  entries.map(entry => (
+                    <article key={entry.id}>
+                      <div className="text-meta mb-1">{formatDate(entry.posted_at)}</div>
+                      <div
+                        className="text-body"
+                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(entry.content) }}
+                      />
+                    </article>
+                  ))
+                )}
               </div>
-              <div>
-                <div className="text-meta mb-1">October 30, 2026</div>
-                <p>
-                  Added some analytics to the search and logging so I can see what needs improvement.
-                  I do not capture any PII, but please see the{' '}
-                  <Link href="/pp" className="underline hover:text-orange-300 transition-colors duration-200">
-                    Privacy Policy
-                  </Link>{' '}
-                  for more info.
-                </p>
-              </div>
-              <div>
-                <div className="text-meta mb-1">July 21, 2026</div>
-                <p>Added Pendejo Time</p>
-              </div>
-              <div>
-                <div className="text-meta mb-1">July 21, 2026</div>
-                <p>
-                  Site has not been updated in a while - sorry! Got the auto updating working again.
-                  <br />
-                  Pods should begin flowing again. Going to add some new pods once I confirm it&apos;s working.
-                </p>
-              </div>
-              <div>
-                <div className="text-meta mb-1">April 6, 2026</div>
-                <p>
-                  Updated Node version
-                  <br />
-                  Fixed some random crashes
-                </p>
-              </div>
-              <div>
-                <div className="text-meta mb-1">March 26, 2026</div>
-                <p>
-                  V3.0 is here!
-                  <br />
-                  - app has been redesigned for hands-off automatic transcription
-                  <br />
-                  - palpal is now open source (see About page)
-                  <br />
-                  - more pods have been added with more on the way
-                </p>
-              </div>
-            </div>
+            )}
           </div>
         </section>
 
         {/* Story Section */}
         <section>
           <div className="card-primary">
-            <h2 className="heading-secondary">The Story</h2>
+            <h2 className="heading-secondary">About palpal</h2>
             <div className="text-body space-y-4">
               <p>
-                palpal started as a search engine for Podcast About List — hence PAL-pal. I really wanted to find a bit where Pierce was talking about roasting marshmallows, and his frustration with people who burn them on purpose. Something about s'mores, marshmallows, dexterity.
+                palpal started as a search engine for Podcast About List — hence PAL-pal. I really wanted to find a bit where Pierce was talking about roasting marshmallows, and his frustration with people who burn them on purpose. Something about s'mores, marshmallows, dexterity. The site went from a simple one-off script that made Youtube transcriptions to a much more sophisticated setup with a management server, disparate workers running on GPUs, and essentially two full rewrites of the backend. The site is now mostly automatic.
               </p>
               <p>
-                Originally, I used a script to handle the download, transcription, and chunking that I would just run on my PC. The site was also self hosted, so I could keep those endpoints local. But I didn't really like having that hole in my internet, and also didn't want to keep having to manually run a script. The script was also terrible and had no resuming, error detection or handling, or segmentation of tasks.
-              </p>
-              <p>The first version of this site used a DB called Mielesearch. Mielesearch is slick, and works great for semantic search and in general is super forgiving on search queries. The problem is that it kind of sucked at being a normal DB. I also couldn't really interact with it in a normal SQL way. And I couldn't be bothered to learn.
-              </p>
-              <p>
-                The current stack uses a decoupled worker/manager/frontend/db model. The frontent is a simple Next.js app that reaches out to the postgres DB. Jobs like discovery, downloading, and transcribing are sent to the worker (blurb, see below) which can run on any PC with a GPU. blurb scans for new uploads, then downloads and transcribes the tracks, and then posts it back to the manager The manager (in the code named 'conductor') handles the processing and chunking of the transcript, and drops it into the postgres db. Conductor is a pretty simple FastAPI app written in Python.
-              </p>
-              <p>
-                So in terms of who talks to who, it looks a bit like this:
-              </p>
-              <p>
-                blurb worker --- conductor --- db --- frontend --- YOU
-              </p>
-              <p>
-                I love PAL and Joe Box and hope that I can help fellow fans with finding their favorite bits. I am a software engineer for my real life job, and this a passion project. I do not and will not host ads. I feel very lucky to be able to make crap like this.
+                I love PAL and Joe Box and hope that I can help fellow fans with finding their favorite bits. I am a software engineer for my real life job, and this a passion project. I do not and will not host ads. I feel very lucky to be able to make crap like this. I have learned an incredible amount about hosting, server and site management, and modern technologies and challenges.
               </p>
             </div>
           </div>
@@ -239,7 +233,7 @@ export default function AboutPage() {
             <div className="text-center">
               <h2 className="heading-secondary">Get In Touch</h2>
               <p className="text-body mb-6">
-                Suggestions? Gripes or grievances? Want something similar? Contact me!
+                If you have suggestions, see an issue, or have a feature idea, please contact me!
               </p>
               <a
                 href={`mailto:${CONTACT_EMAIL}`}

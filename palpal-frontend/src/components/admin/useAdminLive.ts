@@ -24,6 +24,7 @@ const TABLE_BUMPS: Record<string, readonly BumpKey[]> = {
   podcasts: ['podcasts', 'overview', 'episodes'],
   sources: ['podcasts', 'overview', 'episodes'],
   settings: ['settings', 'overview', 'content'],
+  whats_new: ['content'],
   worker_heartbeats: ['overview'],
   admin_audit: ['audit'],
 };

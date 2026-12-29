@@ -5,6 +5,7 @@ import {
   conductorHealthSchema,
   conductorPodcastsResponseSchema,
   conductorSearchResponseSchema,
+  conductorWhatsNewResponseSchema,
 } from '@/lib/conductorSchemas';
 
 /**
@@ -134,4 +135,24 @@ export async function getPodcasts(): Promise<ConductorPodcast[]> {
   const parsed = conductorPodcastsResponseSchema.safeParse(await res.json());
   if (!parsed.success) throw new Error('Conductor /podcasts returned an invalid response');
   return parsed.data;
+}
+
+export interface WhatsNewEntry {
+  id: number;
+  content: string;
+  posted_at: string;
+}
+
+export async function getWhatsNew(): Promise<WhatsNewEntry[]> {
+  try {
+    const res = await fetch(`${getConductorUrl()}/whats-new`, {
+      next: { revalidate: 60, tags: [CACHE_TAGS.whatsNew] },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const parsed = conductorWhatsNewResponseSchema.safeParse(await res.json());
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
 }

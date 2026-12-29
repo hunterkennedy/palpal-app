@@ -146,6 +146,7 @@ export default function AdminConsole() {
     jobsLoading,
     jobHistory,
     historyLoading,
+    updates,
     placeholders,
     contentLoading,
     attentionData,
@@ -440,7 +441,7 @@ export default function AdminConsole() {
             ) : null}
 
             {view === 'content' ? (
-              <ContentView placeholders={placeholders} loading={contentLoading} />
+              <ContentView entries={updates} placeholders={placeholders} loading={contentLoading} />
             ) : null}
 
             {view === 'audit' ? <AuditView entries={auditEntries} loading={auditLoading} /> : null}
