@@ -355,7 +355,54 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
   tool); back it up offline.
 - Old frontend config contains plaintext `ADMIN_PASSWORD` and `BLURB_API_KEY` until cutover;
   remove during migration.
-- Production images still 3.3.5 until cutover; new image tag `3.4.2` is built/pushed.
+- Production images are now `3.4.2` (cutover completed 2026-12-30); see section 9.
 - After cutover, ensure `/opt/palpal/podman/env` only contains non-secret config.
 - Worker gateway resolves conductor once at nginx startup; keep `PartOf`/restart handling and
   restart gateway after any manual conductor recreation, or worker traffic returns 502.
+
+## 9. Cutover completion record — 2026-12-30
+
+- **Production release:** `ghcr.io/hunterkennedy/palpal-conductor:3.4.2` and
+  `ghcr.io/hunterkennedy/palpal-frontend:3.4.2` (commits `8391e92` → `8c729ef` → `763e0b5`).
+  `3.4.0`/`3.4.1` were intermediate builds; `3.4.2` adds legacy stringified-B2
+  segments support and strips discover `icon` blobs from stored job results.
+- **Topology:** `palpal-data.network` (postgres + conductor), `palpal-web.network`
+  (conductor + frontend + `palpal-worker-gateway`), `NetworkAlias=postgres` retained.
+  Postgres pinned by digest with `DropCapability=all` + minimal caps.
+- **Secrets:** all app secrets in rootless Podman secrets and mounted via `/run/secrets/*`;
+  `conductor.env` contains only `PORT`, `frontend.env` only non-secret config, `postgres.env`
+  uses `POSTGRES_PASSWORD_FILE`. Legacy `B2_*` env lines removed after transcript migration.
+  DB owner/app passwords, `CONDUCTOR_ADMIN_KEY`, `JWT_SECRET`, `SOURCE_URL_ENCRYPTION_KEY`,
+  admin password/hash, and restic password rotated. `BLURB_API_KEY` kept unchanged; restic
+  backup B2 key kept unchanged; Cloudflare tunnel credentials left unchanged.
+- **DB roles:** `palpal_app` exists with least-privilege grants verified
+  (`schema_migrations` INSERT false, `admin_audit` DELETE false, public CREATE false);
+  conductor sessions active as `palpal_app`.
+- **URL encryption:** backfill marker `url_encryption_backfill_v1=done`; `sources` 18/18
+  encrypted; 0 plaintext job payload/result URLs. Note: URL backfill must use small batches
+  (the default batch of 500 OOMs on 1.7 GiB host when legacy discover results contain large
+  icon blobs); large legacy discover icon blobs were stripped before completion.
+- **Raw transcripts:** compact storage in `episode_transcripts` = **2,554 rows**;
+  processed episodes missing raw = **0**; chunk word-count mismatches = **0**.
+  Migration: 705 via `jobs.result` + 1,845 via B2 (+ 4 earlier) ; `missing=0`, `failed=0`,
+  `jobs_stripped=749`, `remaining_job_transcripts=0`. Transcript migration took ~21 min
+  for 1,845 B2 objects (~85/min) and completed cleanly.
+- **Job history cleanup:** stripped transcript (749) and discover icon (1,287) payloads;
+  purged 2,257 finished jobs (job_events 10,341 → 2; `jobs.result` bytes 0); pending jobs
+  (18) retained; `job_history_retention_days=7` set for automatic future cleanup.
+- **Restic:** password rotated via `restic key add` → verify → update
+  `/etc/palpal-backup/restic-password` → `restic key remove` old key. Post-migration snapshot
+  **`d9a433da`** (588 MiB) saved; `/var/backups` timer active. Note: the earlier same-day
+  pre-cutover snapshot `b7e42e16` was pruned by restic's same-day retention rule; older
+  pre-cutover snapshot **`343f1126`** (2026-12-29) remains available for rollback.
+- **Verification:** containers healthy; `/health/ready` 56/56 migrations; public home 200;
+  gateway no/wrong key 401, blocked 404, PUT 405, valid key 200; frontend `/api/worker/*`
+  404; cloudflared active with `/api/worker/*` → `127.0.0.1:8002`; backup timer active.
+  Processing resumed (`processing_paused=false`). Blurb worker heartbeat was stale at
+  cutover verification (last seen before cutover) — verify blurb polling on the GPU host.
+- **User follow-ups:**
+  - Copy `/home/hunter/palpal-cutover-secrets-20261230T223227Z.txt` to password manager and
+    delete it from IONOS.
+  - Delete the legacy B2 transcript bucket (`palpal-transcripts`) and app key
+    (`0040287fdd56e730000000002`) in the B2 console (restic backup bucket/key stays).
+  - Verify blurb heartbeat/job polling with the existing `BLURB_API_KEY` (no blurb change).
