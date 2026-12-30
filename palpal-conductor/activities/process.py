@@ -1,7 +1,7 @@
 import logging
 
 import db
-from activities.b2 import upload_transcript
+import transcripts
 
 logger = logging.getLogger(__name__)
 
@@ -11,31 +11,12 @@ def chunk_segments(segments: list[dict], target_words: int = 50) -> list[list[di
     Group Whisper word-level timestamps into ~target_words-word chunks.
 
     Each returned chunk is a list of word dicts:
-        {"word": str, "start": float, "end": float, "probability": float}
+        {"word": str, "start": float, "end": float}
 
     Falls back to splitting segment text evenly if no word-level data is present.
     """
     # Flatten all words across all segments into one stream
-    words: list[dict] = []
-    for seg in segments:
-        seg_words = seg.get("words") or []
-        if seg_words:
-            words.extend(seg_words)
-        else:
-            # No word timestamps — synthesise from segment boundaries
-            seg_text_words = seg["text"].split()
-            if not seg_text_words:
-                continue
-            duration = (seg["end"] - seg["start"]) / len(seg_text_words)
-            for i, w in enumerate(seg_text_words):
-                words.append(
-                    {
-                        "word": w,
-                        "start": seg["start"] + i * duration,
-                        "end": seg["start"] + (i + 1) * duration,
-                        "probability": 1.0,
-                    }
-                )
+    words = transcripts.flatten_segments(segments)
 
     if not words:
         return []
@@ -180,12 +161,20 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
     if not segments:
         raise RuntimeError(f"Episode {episode_id}: transcript has no segments")
 
-    chunks = chunk_segments(segments, target_words=target_words)
+    try:
+        (
+            encoded_data,
+            encoded_word_count,
+            encoded_language,
+        ) = await transcripts.encode_transcript_in_thread(transcript)
+        chunks = chunk_segments(segments, target_words=target_words)
+    except transcripts.TranscriptFormatError as exc:
+        raise RuntimeError(f"Episode {episode_id}: invalid transcript: {exc}") from exc
+    if not chunks:
+        raise RuntimeError(f"Episode {episode_id}: transcript has no words")
     logger.info(
         f"Episode {episode_id}: {len(segments)} segments → {len(chunks)} chunks (target_words={target_words})"
     )
-
-    await upload_transcript(episode_id, transcript)
 
     async with pool.acquire() as conn, conn.transaction():
         old_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)
@@ -246,6 +235,14 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
                     """,
                 insert_rows,
             )
+
+        await transcripts.save_encoded_transcript(
+            conn,
+            episode_id,
+            data=encoded_data,
+            word_count=encoded_word_count,
+            language=encoded_language,
+        )
 
         new_frequency_stats = await _episode_word_frequency_stats(conn, episode_id)
         await _apply_word_frequency_delta(conn, old_frequency_stats, new_frequency_stats)

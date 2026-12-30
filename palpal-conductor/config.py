@@ -79,24 +79,6 @@ def validate_startup_config(environ: Mapping[str, str] | None = None) -> None:
                     "MIGRATION_DATABASE_URL is missing or still contains an example placeholder"
                 )
 
-    try:
-        b2_disabled_value = get_secret("B2_DISABLED", default="", environ=env)
-    except SecretError as exc:
-        errors.append(str(exc))
-        b2_disabled_value = ""
-    b2_disabled = (b2_disabled_value or "").strip().lower() in ("1", "true", "yes", "on")
-    if not b2_disabled:
-        for name in ("B2_ENDPOINT_URL", "B2_KEY_ID", "B2_APP_KEY", "B2_BUCKET"):
-            try:
-                value = get_secret(name, environ=env)
-            except SecretError as exc:
-                errors.append(str(exc))
-                continue
-            if is_placeholder_secret(value):
-                errors.append(
-                    f"{name} is missing or still an example placeholder unless B2_DISABLED=true"
-                )
-
     if errors:
         raise RuntimeError(
             "Refusing to start with insecure configuration:\n  - " + "\n  - ".join(errors)

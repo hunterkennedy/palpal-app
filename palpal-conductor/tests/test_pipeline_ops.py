@@ -9,6 +9,7 @@ import analytics
 import pipeline
 import source_rebind
 import source_urls
+import transcripts
 import worker_status
 from activities import b2
 from activities.discovery import apply_discovery_results
@@ -71,13 +72,9 @@ def test_chunk_segments_with_words_and_fallback():
 
 @pytest.mark.asyncio
 async def test_process_transcript_inserts_chunks(monkeypatch):
-    async def noop_upload(*args, **kwargs):
-        return None
-
     async def noop_refresh():
         return None
 
-    monkeypatch.setattr("activities.process.upload_transcript", noop_upload)
     monkeypatch.setattr("activities.process.refresh_word_frequencies", noop_refresh)
     conn = FakeConn()
     pool = PoolWithConn(
@@ -95,7 +92,10 @@ async def test_process_transcript_inserts_chunks(monkeypatch):
         ],
     )
     monkeypatch.setattr("activities.process.db.get_pool", lambda: pool)
-    transcript = {"segments": [{"start": 0, "end": 2, "text": "hello world"}]}
+    transcript = {
+        "language": "en",
+        "segments": [{"start": 0, "end": 2, "text": "hello world"}],
+    }
 
     await process_transcript("ep-1", transcript, target_words=2)
 
@@ -111,6 +111,15 @@ async def test_process_transcript_inserts_chunks(monkeypatch):
     assert args[0] == "ep-1"
     assert args[2] == "hello world"
     assert args[14] == "vid1"
+
+    stored = [
+        (sql, args) for sql, args in conn.execute_calls if "INSERT INTO episode_transcripts" in sql
+    ]
+    assert len(stored) == 1
+    _sql, stored_args = stored[0]
+    assert stored_args[:5] == ("ep-1", "words-v1", "gzip", "en", 2)
+    decoded = transcripts.decode_transcript(stored_args[5], language="en")
+    assert [w["word"] for w in decoded["segments"][0]["words"]] == ["hello", "world"]
 
 
 @pytest.mark.asyncio

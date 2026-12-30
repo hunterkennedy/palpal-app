@@ -16,7 +16,6 @@ import source_urls
 from auth import verify_admin_token
 from helpers import (
     _audit,
-    _delete_transcripts_for_episodes,
     _iso,
     _normalize_youtube_url,
     _transaction,
@@ -204,14 +203,6 @@ async def admin_delete_podcast(podcast_id: str = Path(..., min_length=1, max_len
     any live discover/process jobs underneath it first — see
     cancel_jobs_for_podcast for why a bare cascade delete isn't enough."""
     pool = db.get_pool()
-    episode_rows = await pool.fetch(
-        """
-        SELECT e.id::text AS id
-        FROM episodes e JOIN sources s ON s.id = e.source_id
-        WHERE s.podcast_id = $1
-        """,
-        podcast_id,
-    )
     await compat.acall("cancel_jobs_for_podcast", podcast_id, "Cancelled: podcast deleted")
     async with _transaction(pool) as conn:
         result = await conn.execute("DELETE FROM podcasts WHERE id = $1", podcast_id)
@@ -224,7 +215,6 @@ async def admin_delete_podcast(podcast_id: str = Path(..., min_length=1, max_len
             detail={"undoable": False},
             pool=conn,
         )
-    await _delete_transcripts_for_episodes([r["id"] for r in episode_rows])
     caches.bust_podcasts_cache()
     return {"status": "deleted"}
 
@@ -317,9 +307,6 @@ async def admin_delete_source(source_id: UUIDPath):
     job for it and process jobs for its episodes first — see
     cancel_jobs_for_source for why a bare cascade delete isn't enough."""
     pool = db.get_pool()
-    episode_rows = await pool.fetch(
-        "SELECT id::text AS id FROM episodes WHERE source_id = $1::uuid", source_id
-    )
     await compat.acall("cancel_jobs_for_source", source_id, "Cancelled: source deleted")
     async with _transaction(pool) as conn:
         result = await conn.execute("DELETE FROM sources WHERE id = $1::uuid", source_id)
@@ -332,6 +319,5 @@ async def admin_delete_source(source_id: UUIDPath):
             detail={"undoable": False},
             pool=conn,
         )
-    await _delete_transcripts_for_episodes([r["id"] for r in episode_rows])
     caches.bust_podcasts_cache()
     return {"status": "deleted"}

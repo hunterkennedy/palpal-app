@@ -720,3 +720,179 @@ async def test_fts_triggers_and_boundary_context_search(pool):
         "DELETE FROM episodes WHERE id = $1::uuid",
         episode_id,
     )
+
+
+@pytest.mark.asyncio
+async def test_migration_056_episode_transcripts_table_and_cascade(pool):
+    columns = await pool.fetch(
+        """
+        SELECT column_name, data_type, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'episode_transcripts'
+        ORDER BY ordinal_position
+        """
+    )
+    assert [row["column_name"] for row in columns] == [
+        "episode_id",
+        "format",
+        "codec",
+        "language",
+        "word_count",
+        "data",
+        "created_at",
+        "updated_at",
+    ]
+    by_name = {row["column_name"]: row for row in columns}
+    assert by_name["data"]["data_type"] == "bytea"
+    assert by_name["word_count"]["data_type"] == "integer"
+    assert by_name["episode_id"]["is_nullable"] == "NO"
+
+    source_id = await pool.fetchval("SELECT id::text FROM sources ORDER BY created_at, id LIMIT 1")
+    episode_id = await pool.fetchval(
+        """
+        INSERT INTO episodes (source_id, video_id, title, status)
+        VALUES ($1::uuid, 'integration-transcript-cascade', 'Cascade', 'processed')
+        RETURNING id::text
+        """,
+        source_id,
+    )
+    await pool.execute(
+        """
+        INSERT INTO episode_transcripts (episode_id, language, word_count, data)
+        VALUES ($1::uuid, 'en', 1, $2)
+        """,
+        episode_id,
+        b"not-empty",
+    )
+    await pool.execute("DELETE FROM episodes WHERE id = $1::uuid", episode_id)
+    assert (
+        await pool.fetchval(
+            "SELECT count(*) FROM episode_transcripts WHERE episode_id = $1::uuid", episode_id
+        )
+        == 0
+    )
+
+
+@pytest.mark.asyncio
+async def test_worker_complete_process_stores_compact_transcript_and_strips_result(pool):
+    import main
+    import transcripts
+
+    source_id = await pool.fetchval("SELECT id::text FROM sources ORDER BY created_at, id LIMIT 1")
+    episode_id = await pool.fetchval(
+        """
+        INSERT INTO episodes (source_id, video_id, title, status)
+        VALUES ($1::uuid, 'integration-process-complete', 'Process Complete', 'downloading')
+        RETURNING id::text
+        """,
+        source_id,
+    )
+    payload = {"episode_id": episode_id}
+    job_id = await pool.fetchval(
+        """
+        INSERT INTO jobs (kind, payload, status, claimed_by_worker, episode_id)
+        VALUES ('process', $1::jsonb, 'claimed', 'integration-worker', $2::uuid)
+        RETURNING id::text
+        """,
+        payload,
+        episode_id,
+    )
+    body = {
+        "publication_date": "2026-02-02",
+        "duration_seconds": 2.0,
+        "transcript": {
+            "language": "en",
+            "segments": [{"start": 0.0, "end": 2.0, "text": "hello world again"}],
+        },
+    }
+    request = _make_json_request(f"/worker/jobs/{job_id}/complete", body)
+    result = await main.worker_complete(
+        job_id,
+        request,
+        _key="test-worker-key",
+        x_worker_id="integration-worker",
+    )
+    assert result == {"status": "accepted", "kind": "process"}
+
+    job_row = await pool.fetchrow("SELECT status, result FROM jobs WHERE id = $1::uuid", job_id)
+    assert job_row["status"] == "completed"
+    assert "transcript" not in job_row["result"]
+    assert job_row["result"]["publication_date"] == "2026-02-02"
+    assert job_row["result"]["duration_seconds"] == 2.0
+
+    stored = await transcripts.load_transcript(pool, episode_id)
+    assert stored is not None
+    assert [w["word"] for w in stored["segments"][0]["words"]] == ["hello", "world", "again"]
+    row = await pool.fetchrow(
+        "SELECT format, codec, language, word_count, octet_length(data) AS size "
+        "FROM episode_transcripts WHERE episode_id = $1::uuid",
+        episode_id,
+    )
+    assert row["format"] == "words-v1"
+    assert row["codec"] == "gzip"
+    assert row["language"] == "en"
+    assert row["word_count"] == 3
+    assert row["size"] > 0
+    assert (
+        await pool.fetchval("SELECT status FROM episodes WHERE id = $1::uuid", episode_id)
+        == "processed"
+    )
+    await pool.execute("DELETE FROM episodes WHERE id = $1::uuid", episode_id)
+
+
+@pytest.mark.asyncio
+async def test_migrate_transcripts_falls_back_to_job_result_and_cleans_it(pool):
+    import migrate_transcripts
+    import transcripts
+
+    source_id = await pool.fetchval("SELECT id::text FROM sources ORDER BY created_at, id LIMIT 1")
+    episode_id = await pool.fetchval(
+        """
+        INSERT INTO episodes (source_id, video_id, title, status)
+        VALUES ($1::uuid, 'integration-migrate-transcript', 'Migrate', 'processed')
+        RETURNING id::text
+        """,
+        source_id,
+    )
+    transcript = {
+        "language": "en",
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 1.0,
+                "text": "legacy job transcript",
+                "words": [
+                    {"word": "legacy", "start": 0.0, "end": 0.4, "probability": 0.9},
+                    {"word": "job", "start": 0.4, "end": 0.7, "probability": 0.9},
+                    {"word": "transcript", "start": 0.7, "end": 1.0, "probability": 0.9},
+                ],
+            }
+        ],
+    }
+    job_id = await pool.fetchval(
+        """
+        INSERT INTO jobs (kind, status, payload, result, episode_id)
+        VALUES ('process', 'completed', $1::jsonb, $2::jsonb, $3::uuid)
+        RETURNING id::text
+        """,
+        {"episode_id": episode_id},
+        {"transcript": transcript, "duration_seconds": 1.0},
+        episode_id,
+    )
+
+    stats = await migrate_transcripts.migrate_transcripts(pool, download_b2=None)
+    assert stats.migrated_from_job_result >= 1
+    assert stats.missing == []
+    assert stats.failed == []
+    assert stats.remaining_job_transcripts == 0
+
+    stored = await transcripts.load_transcript(pool, episode_id)
+    assert stored is not None
+    assert [w["word"] for w in stored["segments"][0]["words"]] == [
+        "legacy",
+        "job",
+        "transcript",
+    ]
+    job_row = await pool.fetchrow("SELECT result FROM jobs WHERE id = $1::uuid", job_id)
+    assert job_row["result"] == {"duration_seconds": 1.0}
+    await pool.execute("DELETE FROM episodes WHERE id = $1::uuid", episode_id)

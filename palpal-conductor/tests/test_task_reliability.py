@@ -387,7 +387,7 @@ async def test_rechunk_records_run_progress_for_success_failure_and_skip(
     async def fake_get_int(key, default=0):
         return 25
 
-    async def fake_download(episode_id):
+    async def fake_load(pool, episode_id):
         if episode_id == "ep-3":
             return None
         return {"segments": []}
@@ -397,7 +397,7 @@ async def test_rechunk_records_run_progress_for_success_failure_and_skip(
             raise RuntimeError("chunk failed")
 
     monkeypatch.setattr(main.pipeline_settings, "get_int", fake_get_int)
-    monkeypatch.setattr("activities.b2.download_transcript", fake_download)
+    monkeypatch.setattr("transcripts.load_transcript", fake_load)
     monkeypatch.setattr(main, "process_transcript", fake_process)
 
     async with client() as c:

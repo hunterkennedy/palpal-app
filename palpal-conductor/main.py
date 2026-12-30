@@ -22,10 +22,8 @@ import compat
 import db
 import pipeline_settings
 import source_urls
+import transcripts
 import worker_status
-from activities.b2 import delete_transcript as b2_delete_transcript
-from activities.b2 import download_transcript as b2_download_transcript
-from activities.b2 import upload_transcript as b2_upload_transcript
 from activities.process import process_transcript
 from auth import verify_admin_token, verify_worker_key
 from background import (
@@ -49,7 +47,6 @@ from helpers import (
     _create_rechunk_run,
     _csv_response,
     _csv_safe_cell,
-    _delete_transcripts_for_episodes,
     _iso,
     _job_payload,
     _normalize_youtube_url,
@@ -254,16 +251,6 @@ class _SearchFilter(logging.Filter):
 MAX_WORKER_COMPLETE_BYTES = 64 * 1024 * 1024  # transcript JSON result cap
 MAX_WORKER_SMALL_BODY_BYTES = 1024 * 1024  # fail/progress/heartbeat body cap
 _placeholders_cache: list[str] | None = None
-
-# Remember the original B2 activity callables so route helpers can honor
-# monkeypatches applied to either ``main`` or ``activities.b2``.
-compat.register_originals(
-    {
-        "b2_delete_transcript": b2_delete_transcript,
-        "b2_download_transcript": b2_download_transcript,
-        "b2_upload_transcript": b2_upload_transcript,
-    }
-)
 
 
 @asynccontextmanager

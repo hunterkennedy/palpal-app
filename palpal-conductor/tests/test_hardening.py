@@ -29,8 +29,10 @@ def test_startup_config_rejects_placeholders_and_weak_secrets():
         config.validate_startup_config(
             {**base, "DATABASE_URL": "postgresql://palpal:changeme@localhost/palpal"}
         )
-    with pytest.raises(RuntimeError, match="B2_ENDPOINT_URL"):
-        config.validate_startup_config({**base, "B2_DISABLED": ""})
+    # B2 transcript credentials are no longer required by conductor.
+    config.validate_startup_config(
+        {key: value for key, value in base.items() if not key.startswith("B2_")}
+    )
 
 
 @pytest.mark.asyncio

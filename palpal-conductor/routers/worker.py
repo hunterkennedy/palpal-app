@@ -235,13 +235,23 @@ async def worker_complete(
 
     # Persist URL-bearing fields encrypted, but hand the handler the plaintext
     # result it just posted (the stored copy is decrypted on read paths that
-    # need it, e.g. source-rebind apply). Results without URL fields keep the
-    # original JSON string, avoiding a large transcript re-serialization.
+    # need it, e.g. source-rebind apply). Raw transcripts are stored compactly
+    # in episode_transcripts, so keep the huge `transcript` payload out of
+    # jobs.result. Results without URL/transcript fields keep the original JSON
+    # string rather than re-serializing them.
+    stripped_transcript = "transcript" in result
+    result_for_storage = (
+        {key: value for key, value in result.items() if key != "transcript"}
+        if stripped_transcript
+        else result
+    )
     try:
-        stored_result = await asyncio.to_thread(source_urls.encrypt_job_result, job_id, result)
+        stored_result = await asyncio.to_thread(
+            source_urls.encrypt_job_result, job_id, result_for_storage
+        )
     except RecursionError:
         raise HTTPException(status_code=400, detail="Worker result is too deeply nested") from None
-    if stored_result is result:
+    if stored_result is result and not stripped_transcript:
         stored_result_json = result_json
     else:
         try:

@@ -71,7 +71,7 @@ Verify with `podman info`. Everything below uses `podman compose`; substitute `d
 ```bash
 cp .env.example .env
 # Edit .env for non-secret settings (ports, URLs, POSTGRES_USER/DB, admin hash
-# or bootstrap password, B2_DISABLED/B2_*). Secret values can be left blank to generate.
+# or bootstrap password). Secret values can be left blank to generate.
 scripts/init-secrets.sh
 ```
 
@@ -90,9 +90,8 @@ Compose mounts those files at `/run/secrets/<name>` and passes `*_FILE` environm
 | `jwt_secret` | `JWT_SECRET` (generated if blank) | Secret used to sign admin session cookies (≥32 chars) — rotating it logs everyone out |
 | `source_url_encryption_key` | `SOURCE_URL_ENCRYPTION_KEY` (generated if blank) | AES-256-GCM key (32 bytes as 64 hex chars or base64/urlsafe-base64) used to encrypt private feed/source URLs at rest. **Keep it backed up:** losing or changing it without re-encryption makes existing stored URLs unreadable |
 | `admin_password_hash` | `ADMIN_PASSWORD_HASH`, else derived from bootstrap `ADMIN_PASSWORD` with node | Scrypt hash of the admin login password (format `scrypt:16384:8:1:<salt>:<hash>`). The frontend never needs the plaintext. Generate with `read -rsp "Admin password: " PW; echo; printf '%s' "$PW" \| npm --prefix palpal-frontend run --silent hash-password`. |
-| `b2_endpoint_url`, `b2_key_id`, `b2_app_key`, `b2_bucket` | `B2_*` (copied if set) | Backblaze B2 transcript storage (or set `B2_DISABLED=true` for local/testing) |
 
-Non-secret configuration stays in `.env`: `POSTGRES_USER`, `POSTGRES_DB`, `PALPAL_APP_USER`, `APP_PORT`, `CONDUCTOR_URL`, `CONDUCTOR_PORT`, `WORKER_GATEWAY_PORT`, `TRUSTED_PROXY_HEADER`, `B2_DISABLED`, `GHCR_USER`, `IMAGE_TAG`, and `COMPOSE_FILE` (`docker-compose.yml` by default; set `COMPOSE_FILE=docker-compose.prod.yml` for production or pass `-f`).
+Non-secret configuration stays in `.env`: `POSTGRES_USER`, `POSTGRES_DB`, `PALPAL_APP_USER`, `APP_PORT`, `CONDUCTOR_URL`, `CONDUCTOR_PORT`, `WORKER_GATEWAY_PORT`, `TRUSTED_PROXY_HEADER`, `GHCR_USER`, `IMAGE_TAG`, and `COMPOSE_FILE` (`docker-compose.yml` by default; set `COMPOSE_FILE=docker-compose.prod.yml` for production or pass `-f`).
 
 Optional `init-secrets.sh` flags: `--env-file PATH`, `--secrets-dir DIR`, `--dry-run`, `--help`. It never prints secret values. The obsolete plaintext `secrets/admin_password` fallback is no longer created; if an old file exists it is warned about (and an empty stale file is removed).
 
@@ -151,6 +150,21 @@ Migration procedure for schema changes:
 1. Add a new numbered, idempotent `.sql` file under `palpal-conductor/migrations/` (never edit an already-applied migration — checksum verification refuses startup and tells you to add a new migration instead).
 2. Restart/recreate conductor (`podman compose up -d --force-recreate palpal-conductor`). On startup it connects with the owner `migration_database_url`, takes the advisory migration lock, applies pending files in a transaction, and records their SHA-256 checksums.
 3. Because the owner's `ALTER DEFAULT PRIVILEGES` was installed by `postgres-init/01-app-role.sh` or `scripts/init-db-roles.sh`, tables/sequences created by the migration are automatically usable by the app role. If you changed grants/roles manually or restored an older dump, rerun `scripts/init-db-roles.sh` to reapply table/sequence privileges and rewrite the DSN secret files.
+
+### Raw transcript storage
+
+Raw Whisper transcripts are compacted into an ordered word stream (`word`, `start`, `end` timestamps plus language), gzip-compressed and stored in `episode_transcripts` in Postgres (migration `056_episode_transcripts.sql`). Search/display still use `transcript_chunks`; re-chunking and duplicate merges now read/write `episode_transcripts`, and database backups cover raw transcripts without any external B2 transcript bucket or credentials. `jobs.result` stores only small job metadata (the huge `transcript` field is stripped before persistence).
+
+To migrate an older deployment that still has raw transcripts in B2 and/or full `jobs.result` rows, deploy the new image while the old B2 env vars are still present, then run inside the conductor container:
+
+```bash
+podman exec palpal-conductor python migrate_transcripts.py --dry-run
+podman exec palpal-conductor python migrate_transcripts.py
+# Verify the summary has no missing/failed episodes and remaining_job_transcripts=0,
+# then remove the legacy B2 env/secrets and delete the transcript bucket/app key.
+```
+
+The script is idempotent, tries B2 first and falls back to `jobs.result->'transcript'`, and only strips `transcript` from job results whose episode no longer exists or now has a compact row. It never deletes B2 objects.
 
 ### Private feed/source URL encryption at rest
 
@@ -380,7 +394,7 @@ scripts/prune-ghcr.sh --apply --yes --fallback-newest 1.2.3  # explicit fallback
 
 `.env` is only a bootstrap input for `scripts/init-secrets.sh`; Compose secrets come from `./secrets/` files mounted at `/run/secrets/*`. The repo ignores both `.env` and `secrets/`. Prefer leaving secret values blank in `.env` and writing/rotating files directly in `secrets/` with mode `0600`; if you fill secret values in `.env`, clear the secret fields after `init-secrets.sh` has populated `secrets/` so only one copy exists, and never commit `.env` or `secrets/`.
 
-To rotate: replace the corresponding mode-`0600` file in `secrets/` (or delete it, update `.env`, and rerun `init-secrets.sh`), then recreate affected containers. Admin login is hash-only (`secrets/admin_password_hash`; no `admin_password` file is used). Changing DB owner/app passwords requires updating the secret files and running `scripts/init-db-roles.sh` (it rewrites both DSN files). Rotating `JWT_SECRET` logs everyone out. Rotating `SOURCE_URL_ENCRYPTION_KEY` requires re-encrypting existing `sources`/`jobs` URL ciphertext with the old+new keys first (see the encryption section above). The backup encryption key is separate: see the backup key runbook above. If a secret is accidentally committed, rotate it first and then scrub git history; `.gitleaks.toml` only allowlists the two historical placeholder commits (`64ec6ba7227835eedac0e45da581d82369f2b679` and `b2d128b0840c2a25fdf125436630a903a363c154`) and no longer allowlists paths, so future `.env.dev` or other files are scanned.
+To rotate: replace the corresponding mode-`0600` file in `secrets/` (or delete it, update `.env`, and rerun `init-secrets.sh`), then recreate affected containers. Legacy `secrets/b2_*` files from older releases are no longer used by conductor and can be removed. Admin login is hash-only (`secrets/admin_password_hash`; no `admin_password` file is used). Changing DB owner/app passwords requires updating the secret files and running `scripts/init-db-roles.sh` (it rewrites both DSN files). Rotating `JWT_SECRET` logs everyone out. Rotating `SOURCE_URL_ENCRYPTION_KEY` requires re-encrypting existing `sources`/`jobs` URL ciphertext with the old+new keys first (see the encryption section above). The backup encryption key is separate: see the backup key runbook above. If a secret is accidentally committed, rotate it first and then scrub git history; `.gitleaks.toml` only allowlists the two historical placeholder commits (`64ec6ba7227835eedac0e45da581d82369f2b679` and `b2d128b0840c2a25fdf125436630a903a363c154`) and no longer allowlists paths, so future `.env.dev` or other files are scanned.
 
 ### Supply chain and image pinning
 

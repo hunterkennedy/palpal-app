@@ -35,8 +35,7 @@ Options:
 Recognized .env keys: POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB,
 PALPAL_APP_USER, PALPAL_APP_PASSWORD, CONDUCTOR_ADMIN_KEY, BLURB_API_KEY,
 JWT_SECRET, SOURCE_URL_ENCRYPTION_KEY, ADMIN_PASSWORD_HASH, ADMIN_PASSWORD,
-B2_ENDPOINT_URL, B2_KEY_ID, B2_APP_KEY, B2_BUCKET, POSTGRES_HOST,
-POSTGRES_PORT.
+POSTGRES_HOST, POSTGRES_PORT.
 
 Notes:
   - DATABASE_URL and MIGRATION_DATABASE_URL secret files are generated from the
@@ -307,15 +306,6 @@ if [[ -z "$admin_password_hash" ]]; then
 fi
 unset admin_password_bootstrap
 
-b2_endpoint_url="$(existing_file_value b2_endpoint_url)"
-if [[ -z "$b2_endpoint_url" ]]; then
-  b2_endpoint_url="$(source_value B2_ENDPOINT_URL)"
-fi
-
-b2_key_id="$(resolve_primary_secret b2_key_id B2_KEY_ID copy)"
-b2_app_key="$(resolve_primary_secret b2_app_key B2_APP_KEY copy)"
-b2_bucket="$(resolve_primary_secret b2_bucket B2_BUCKET copy)"
-
 write_secret_file postgres_password "$postgres_password"
 write_secret_file palpal_app_password "$palpal_app_password"
 write_secret_file conductor_admin_key "$conductor_admin_key"
@@ -323,10 +313,6 @@ write_secret_file blurb_api_key "$blurb_api_key"
 write_secret_file jwt_secret "$jwt_secret"
 write_secret_file source_url_encryption_key "$source_url_encryption_key"
 write_secret_file admin_password_hash "$admin_password_hash"
-write_secret_file b2_endpoint_url "$b2_endpoint_url"
-write_secret_file b2_key_id "$b2_key_id"
-write_secret_file b2_app_key "$b2_app_key"
-write_secret_file b2_bucket "$b2_bucket"
 
 # Derived DSNs: runtime app role vs owner migration role. Existing non-empty
 # DSN files are kept; scripts/init-db-roles.sh rewrites them from current
@@ -363,10 +349,6 @@ if [[ -e "$obsolete_admin_password" || -L "$obsolete_admin_password" ]]; then
   else
     echo "Warning: secrets/admin_password is obsolete (plaintext fallback removed) and unused; delete it after verifying ADMIN_PASSWORD_HASH login." >&2
   fi
-fi
-
-if [[ -z "$b2_key_id" || -z "$b2_app_key" || -z "$b2_bucket" ]]; then
-  echo "Note: B2 credentials are not configured; set B2_DISABLED=true for local/testing or populate B2_* and rerun." >&2
 fi
 
 echo "Secrets ready in $SECRETS_DIR (directory mode 700, files mode 600)."

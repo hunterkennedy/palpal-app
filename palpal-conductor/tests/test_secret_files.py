@@ -225,19 +225,15 @@ def test_config_validation_rejects_file_errors_and_placeholders(tmp_path):
             }
         )
 
-    with pytest.raises(RuntimeError, match="B2_KEY_ID"):
-        config.validate_startup_config(
-            {
-                "CONDUCTOR_ADMIN_KEY": "a" * 24,
-                "BLURB_API_KEY": "b" * 24,
-                "SOURCE_URL_ENCRYPTION_KEY": "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d",
-                "DATABASE_URL": "postgresql://palpal:realpassword@postgres:5432/palpal",
-                "B2_ENDPOINT_URL": "https://s3.us-west-004.backblazeb2.com",
-                "B2_KEY_ID_FILE": str(_write_file(tmp_path, "b2-key", "replace-with-b2-key\n")),
-                "B2_APP_KEY": "app-key",
-                "B2_BUCKET": "bucket",
-            }
-        )
+    # B2 transcript credentials are no longer required at startup.
+    config.validate_startup_config(
+        {
+            "CONDUCTOR_ADMIN_KEY": "a" * 24,
+            "BLURB_API_KEY": "b" * 24,
+            "SOURCE_URL_ENCRYPTION_KEY": "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d",
+            "DATABASE_URL": "postgresql://palpal:realpassword@postgres:5432/palpal",
+        }
+    )
 
 
 async def test_auth_reads_secret_files(monkeypatch, tmp_path):

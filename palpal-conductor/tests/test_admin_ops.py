@@ -673,12 +673,8 @@ async def test_admin_episode_process_retry_blacklist_and_delete(
     async def fake_cancel(*args, **kwargs):
         return None
 
-    async def fake_b2_delete(*args, **kwargs):
-        return None
-
     monkeypatch.setattr(main, "queue_episodes_for_processing", fake_queue)
     monkeypatch.setattr(main, "cancel_process_job", fake_cancel)
-    monkeypatch.setattr(main, "b2_delete_transcript", fake_b2_delete)
 
     pool = FakePool(
         fetchrow_results=[

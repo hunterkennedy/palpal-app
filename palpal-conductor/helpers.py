@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import logging
@@ -11,7 +10,6 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from fastapi.responses import Response
 
-import compat
 import db
 import source_urls
 from redaction import redact_deep, redact_text_urls
@@ -130,22 +128,6 @@ async def _transaction(pool):
     """Run a group of statements atomically on a single pooled connection."""
     async with pool.acquire() as conn, conn.transaction():
         yield conn
-
-
-async def _delete_transcripts_for_episodes(episode_ids: list[str]) -> None:
-    """Best-effort B2 blob cleanup (used when cascades delete episode rows)."""
-    if not episode_ids:
-        return
-    sem = asyncio.Semaphore(8)
-
-    async def _one(episode_id: str):
-        async with sem:
-            try:
-                await compat.acall_b2("b2_delete_transcript", episode_id)
-            except Exception as exc:
-                logger.warning("Failed to delete B2 transcript for episode %s: %s", episode_id, exc)
-
-    await asyncio.gather(*(_one(episode_id) for episode_id in episode_ids))
 
 
 async def _record_progress_event(

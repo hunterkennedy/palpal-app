@@ -14,13 +14,6 @@ import inspect
 import sys
 from typing import Any
 
-_ORIGINALS: dict[str, Any] = {}
-
-
-def register_originals(mapping: dict[str, Any]) -> None:
-    """Remember the original callables re-exported by ``main``."""
-    _ORIGINALS.update(mapping)
-
 
 def main_module():
     module = sys.modules.get("main")
@@ -43,22 +36,6 @@ def call(name: str, /, *args, **kwargs) -> Any:
 
 async def acall(name: str, /, *args, **kwargs) -> Any:
     result = value(name)(*args, **kwargs)
-    if inspect.isawaitable(result):
-        return await result
-    return result
-
-
-async def acall_b2(name: str, /, *args, **kwargs) -> Any:
-    """Call a B2 activity, honoring patches on either ``main`` or ``activities.b2``."""
-    module = main_module()
-    attr = getattr(module, name, None)
-    original = _ORIGINALS.get(name)
-    if attr is not None and attr is not original:
-        result = attr(*args, **kwargs)
-    else:
-        import activities.b2 as b2
-
-        result = getattr(b2, name.removeprefix("b2_"))(*args, **kwargs)
     if inspect.isawaitable(result):
         return await result
     return result

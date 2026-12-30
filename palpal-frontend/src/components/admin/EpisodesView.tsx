@@ -110,7 +110,7 @@ export default function EpisodesView({
         title: `Delete ${fmtNumber(effectiveSelected)} episode${effectiveSelected === 1 ? '' : 's'}?`,
         message: (
           <>
-            This deletes the episode row, search chunks, and the stored transcript in B2. It cannot
+            This deletes the episode row, search chunks, and the stored raw transcript. It cannot
             be undone.
             {allMatching ? (
               <>

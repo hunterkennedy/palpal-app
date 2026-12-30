@@ -162,21 +162,12 @@ services:
       - PORT=${CONDUCTOR_PORT:-8000}
       - CONDUCTOR_ADMIN_KEY_FILE=/run/secrets/conductor_admin_key
       - SOURCE_URL_ENCRYPTION_KEY_FILE=/run/secrets/source_url_encryption_key
-      - B2_ENDPOINT_URL_FILE=/run/secrets/b2_endpoint_url
-      - B2_KEY_ID_FILE=/run/secrets/b2_key_id
-      - B2_APP_KEY_FILE=/run/secrets/b2_app_key
-      - B2_BUCKET_FILE=/run/secrets/b2_bucket
-      - B2_DISABLED=${B2_DISABLED:-}
     secrets:
       - database_url
       - migration_database_url
       - blurb_api_key
       - conductor_admin_key
       - source_url_encryption_key
-      - b2_endpoint_url
-      - b2_key_id
-      - b2_app_key
-      - b2_bucket
     ports:
       - "127.0.0.1:${CONDUCTOR_PORT:-8000}:${CONDUCTOR_PORT:-8000}"
     depends_on:
@@ -217,14 +208,6 @@ secrets:
     file: ./secrets/jwt_secret
   admin_password_hash:
     file: ./secrets/admin_password_hash
-  b2_endpoint_url:
-    file: ./secrets/b2_endpoint_url
-  b2_key_id:
-    file: ./secrets/b2_key_id
-  b2_app_key:
-    file: ./secrets/b2_app_key
-  b2_bucket:
-    file: ./secrets/b2_bucket
 
 volumes:
   postgres_data:

@@ -31,7 +31,8 @@ re-discovering the host. Do **not** write secret values into this file.
   - `frontend.env`: `PORT`, `NODE_ENV`, `CONDUCTOR_URL`, `CONDUCTOR_ADMIN_KEY`,
     `ADMIN_PASSWORD` (plaintext), `JWT_SECRET`, `BLURB_API_KEY`
   - `conductor.env`: `DATABASE_URL` (owner role), `BLURB_API_KEY`, `PORT`,
-    `CONDUCTOR_ADMIN_KEY`, `B2_ENDPOINT_URL`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`
+    `CONDUCTOR_ADMIN_KEY`, plus legacy `B2_ENDPOINT_URL`, `B2_KEY_ID`, `B2_APP_KEY`,
+    `B2_BUCKET` (used only until one-time transcript migration is verified, then removed)
 - Deployment helper: `/home/palpal/update-palpal.sh <tag>` (run as `palpal` via
   `sudo -u palpal -H /home/palpal/update-palpal.sh 3.4.0`). It:
   - refuses non-palpal user; uses flock; saves rollback image tags; runs B2 backup via
@@ -101,7 +102,10 @@ re-discovering the host. Do **not** write secret values into this file.
   - Conductor runtime uses app-role `DATABASE_URL`; migrations use owner `MIGRATION_DATABASE_URL`.
   - Secrets can be supplied as files via `<NAME>_FILE` env vars for all secret values
     (backend, frontend, postgres entrypoint supports `POSTGRES_PASSWORD_FILE`).
-  - Conductor first startup runs migrations 050–054 then one-time encrypted URL backfill
+  - Raw transcripts are stored compactly in Postgres `episode_transcripts` (`migrate_transcripts.py`
+    imports legacy B2/job-result transcripts once); conductor no longer requires B2 transcript
+    credentials `B2_*`, and `jobs.result` no longer stores the raw transcript.
+  - Conductor first startup runs migrations 050–056 then one-time encrypted URL backfill
     (`settings.url_encryption_backfill_v1` marker); can take seconds/minutes and uses RAM.
 - Local dev machine (`/home/hunter/Projects/palpal-app`):
   - **Not logged into GHCR** (`podman login --get-login ghcr.io` fails); `gh` token lacks
@@ -121,9 +125,10 @@ re-discovering the host. Do **not** write secret values into this file.
    Delete secret values from `/opt/palpal/podman/env/*.env` after migration.
 3. **Rotate everything in the cutover window** (backup already fixed).
 4. **Target image tag: `3.4.0`**.
-5. **Keep restic/B2 backup on host** (already encrypted/offsite); rotate its keys/password
-   during cutover. Root system backup files stay `0600 root` (optionally later
-   `systemd-creds`/TPM).
+5. **Keep restic/B2 backup on host** (already encrypted/offsite); rotate the separate restic
+   backup key/password as planned. The app raw-transcript B2 bucket/key is retired after the
+   one-time migration to Postgres — do not create a new app transcript key. Root system backup
+   files stay `0600 root` (optionally later `systemd-creds`/TPM).
 6. **Cloudflare tunnel credential rotation optional**; ingress path change is required.
 7. **Rollback plan:** image rollback is unsafe after URL backfill/schema changes; restore
    pre-deploy restic snapshot if needed. Verify snapshot before starting.
@@ -139,7 +144,6 @@ Podman secret names (create as `palpal` user; `printf '%s' "$VALUE" | sudo -u pa
 | `conductor_admin_key` | conductor + frontend | `CONDUCTOR_ADMIN_KEY_FILE` |
 | `blurb_api_key` | conductor only | `BLURB_API_KEY_FILE` (gateway does NOT need it) |
 | `source_url_encryption_key` | conductor | `SOURCE_URL_ENCRYPTION_KEY_FILE` |
-| `b2_endpoint_url`, `b2_key_id`, `b2_app_key`, `b2_bucket` | conductor | `B2_*_FILE` |
 | `postgres_password` | postgres | `POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password` |
 | `palpal_app_password` | postgres fresh init/role scripts (optional for existing volume) | `PALPAL_APP_PASSWORD_FILE` |
 | `jwt_secret` | frontend | `JWT_SECRET_FILE` |
@@ -153,19 +157,11 @@ Secret=migration_database_url,type=mount
 Secret=conductor_admin_key,type=mount
 Secret=blurb_api_key,type=mount
 Secret=source_url_encryption_key,type=mount
-Secret=b2_endpoint_url,type=mount
-Secret=b2_key_id,type=mount
-Secret=b2_app_key,type=mount
-Secret=b2_bucket,type=mount
 Environment=DATABASE_URL_FILE=/run/secrets/database_url
 Environment=MIGRATION_DATABASE_URL_FILE=/run/secrets/migration_database_url
 Environment=CONDUCTOR_ADMIN_KEY_FILE=/run/secrets/conductor_admin_key
 Environment=BLURB_API_KEY_FILE=/run/secrets/blurb_api_key
 Environment=SOURCE_URL_ENCRYPTION_KEY_FILE=/run/secrets/source_url_encryption_key
-Environment=B2_ENDPOINT_URL_FILE=/run/secrets/b2_endpoint_url
-Environment=B2_KEY_ID_FILE=/run/secrets/b2_key_id
-Environment=B2_APP_KEY_FILE=/run/secrets/b2_app_key
-Environment=B2_BUCKET_FILE=/run/secrets/b2_bucket
 Environment=PORT=8000
 ```
 Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; remove
@@ -227,10 +223,12 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
 - [ ] Decide new restic password (user supplies/stores in password manager, or authorize
       generation). Rotate via `restic key add` → update `/etc/palpal-backup/restic-password`
       → verify backup → `restic key remove` old key ID.
-- [ ] Create new Backblaze B2 application key(s) in B2 console: app transcript key and ideally
-      separate backup key. Place IDs/keys in mode-`0600` file on IONOS (e.g.
-      `/opt/palpal/new-b2.env`) rather than chat; tell assistant when ready. Or defer B2/restic
-      rotation to later.
+- [ ] Only if rotating restic backup: create a new Backblaze B2 application key for the restic
+      backup bucket (the app transcript key/bucket is being retired after migration — do not
+      create a new app key). Place IDs/keys in a mode-`0600` file on IONOS (e.g.
+      `/opt/palpal/new-b2.env`) rather than chat; tell assistant when ready. Or defer restic
+      rotation to later. Keep the old app transcript key/env values available until
+      `migrate_transcripts.py` reports success.
 - [ ] Plan blurb update: assistant generates new `BLURB_API_KEY`; user updates blurb config on
       GPU host and restarts blurb during window (blurb must send `X-API-Key`; confirm its
       `WEB_URL` path is `https://palpal.app` + `/api/worker/...`).
@@ -256,20 +254,32 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
 5. Create/replace Podman secrets; rewrite Quadlet units to `Secret=` + `*_FILE` envs;
    add gateway unit/config; remove secret values from `/opt/palpal/podman/env/*.env`;
    update `postgres.env` for `POSTGRES_PASSWORD_FILE` (and `PALPAL_APP_PASSWORD_FILE` if mounted).
+   **Exception:** temporarily keep the legacy plaintext `B2_*` lines in `conductor.env` until
+   step 7b migrates existing transcripts; new conductor ignores them but the migration script
+   needs them. Do not create `b2_*` Podman secrets.
 6. Update cloudflared config; reload/restart cloudflared; verify gateway auth behavior
    (401 no/wrong key, 200/204 valid key, 404 blocked, 405 PUT).
 7. Deploy via `sudo -u palpal -H /home/palpal/update-palpal.sh 3.4.0` (or equivalent Quadlet
-   image/unit updates). Watch conductor logs for migrations 050–054 and URL backfill marker;
+   image/unit updates). Watch conductor logs for migrations 050–056 and URL backfill marker;
    allow up to 900s; monitor memory (1.7 GiB host).
+   - **7b. Migrate raw transcripts before removing B2 creds:**
+     `sudo -u palpal -H sh -c 'XDG_RUNTIME_DIR=/run/user/1001 podman exec palpal-conductor python migrate_transcripts.py --dry-run'`
+     then run without `--dry-run`. Verify summary has `missing=0`, `failed=0`,
+     `remaining_job_transcripts=0`, and spot-check re-chunk/merge. Then remove the legacy
+     `B2_*` lines from `/opt/palpal/podman/env/conductor.env` and recreate conductor; delete
+     the legacy B2 transcript bucket/app key only after this succeeds.
 8. Rotate blurb key on GPU host; verify blurb polling/jobs and transcript upload.
-9. Rotate B2 app/backup keys + restic password as planned; run manual backup/verify snapshot;
-   remove old B2 keys after success.
+9. Rotate restic backup B2 key + restic password as planned; run manual backup/verify snapshot;
+   remove old backup key after success. Remove the old app transcript B2 key/bucket after
+   migration verification (no replacement app key needed).
 10. Post-deploy checks:
-    - containers healthy, `/api/health` 200, conductor `/health/ready` 200 (54 migrations, 0 pending)
+    - containers healthy, `/api/health` 200, conductor `/health/ready` 200 (56 migrations, 0 pending)
     - admin login with new password/hash; search/podcasts/chunks work; CSP nonce present
     - gateway 401 without/wrong key, valid key works; blocked path 404; frontend `/api/worker` 404
     - DB: `palpal_app` sessions active; app role privileges denied as above; `sources` all
-      `enc:v1:` (18/18), no plaintext HTTP URLs in `jobs.payload`/`jobs.result`
+      `enc:v1:` (18/18), no plaintext HTTP URLs in `jobs.payload`/`jobs.result`;
+      `episode_transcripts` covers processed episodes; no `transcript` key remains in
+      `jobs.result`
     - `podman inspect` no secret values in env; `podman secret ls` names only; no old secrets
       in env files; restic new snapshot exists; timer active.
 11. Save/delete one-time secret export; update this doc with completion date, image digest/tag,
@@ -285,7 +295,9 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
   encryption beyond host disk; use full-disk encryption/systemd-creds if stronger at-rest
   requirement.
 - Restic/B2 backup keys remain root-owned host files; Cloudflare tunnel creds in
-  `/etc/cloudflared`; optional rotation separate.
+  `/etc/cloudflared`; optional rotation separate. The app transcript B2 bucket is legacy;
+  `migrate_transcripts.py` never deletes B2 objects, so delete the old bucket/key manually
+  after the summary is clean and a fresh DB backup contains `episode_transcripts`.
 - `SOURCE_URL_ENCRYPTION_KEY` rotation currently manual only (no key-versioned re-encryption
   tool); back it up offline.
 - Old frontend config contains plaintext `ADMIN_PASSWORD` and `BLURB_API_KEY` until cutover;

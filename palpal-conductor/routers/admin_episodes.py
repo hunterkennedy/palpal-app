@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 import compat
 import db
 import pipeline_settings
+import transcripts
 from auth import verify_admin_token
 from helpers import (
     _audit,
@@ -180,18 +181,6 @@ async def merge_duplicate_episode(episode_id: UUIDPath, body: EpisodeMergeReques
         )
 
     await compat.acall("cancel_process_job", duplicate_id, "Cancelled: duplicate merged")
-    if duplicate_chunks:
-        # Preserve the raw transcript under the target id so a future re-chunk
-        # of the merged episode still works.
-        try:
-            transcript = await compat.acall_b2("b2_download_transcript", duplicate_id)
-            if transcript:
-                await compat.acall_b2("b2_upload_transcript", episode_id, transcript)
-            await compat.acall_b2("b2_delete_transcript", duplicate_id)
-        except Exception as exc:
-            logger.warning(
-                "Merge: transcript copy from %s to %s failed: %s", duplicate_id, episode_id, exc
-            )
 
     async with _transaction(pool) as conn:
         await conn.execute(
@@ -208,6 +197,27 @@ async def merge_duplicate_episode(episode_id: UUIDPath, body: EpisodeMergeReques
             episode_id,
         )
         if duplicate_chunks:
+            # Preserve the raw compact transcript under the target id so a
+            # future re-chunk of the merged episode still works.
+            await conn.execute(
+                """
+                INSERT INTO episode_transcripts (
+                    episode_id, format, codec, language, word_count, data
+                )
+                SELECT $1::uuid, format, codec, language, word_count, data
+                FROM episode_transcripts
+                WHERE episode_id = $2::uuid
+                ON CONFLICT (episode_id) DO UPDATE SET
+                    format = EXCLUDED.format,
+                    codec = EXCLUDED.codec,
+                    language = EXCLUDED.language,
+                    word_count = EXCLUDED.word_count,
+                    data = EXCLUDED.data,
+                    updated_at = NOW()
+                """,
+                episode_id,
+                duplicate_id,
+            )
             await conn.execute(
                 "UPDATE transcript_chunks SET episode_id = $1::uuid WHERE episode_id = $2::uuid",
                 episode_id,
@@ -277,7 +287,6 @@ async def delete_episode(episode_id: UUIDPath):
     if not row:
         raise HTTPException(status_code=404, detail="Episode not found")
     await compat.acall("cancel_process_job", episode_id, "Cancelled by admin delete")
-    await compat.acall_b2("b2_delete_transcript", episode_id)
     async with _transaction(pool) as conn:
         await conn.execute("DELETE FROM episodes WHERE id = $1::uuid", episode_id)
         await _audit(
@@ -464,10 +473,10 @@ async def rechunk_all_episodes(
     async def _rechunk(episode_id: str) -> None:
         async with sem:
             try:
-                transcript = await compat.acall_b2("b2_download_transcript", episode_id)
+                transcript = await transcripts.load_transcript(pool, episode_id)
                 if not transcript:
                     logger.warning(
-                        "rechunk: no transcript in B2 for episode %s, skipping", episode_id
+                        "rechunk: no stored transcript for episode %s, skipping", episode_id
                     )
                     await _record_rechunk_progress(run_id, skipped=1)
                     return
@@ -658,45 +667,21 @@ async def bulk_episode_action(body: BulkActionRequest):
 
     if action == "delete":
         if found_ids:
-            await pool.execute(
-                """
-                UPDATE jobs SET status = 'failed', error = $2
-                WHERE kind = 'process' AND status IN ('pending', 'claimed')
-                  AND episode_id = ANY($1::uuid[])
-                """,
-                found_ids,
-                "Cancelled by admin delete",
-            )
-        sem = asyncio.Semaphore(8)
-        ok_to_delete: list[str] = []
-
-        async def _delete_blob(episode_id: str):
-            async with sem:
-                try:
-                    await compat.acall_b2("b2_delete_transcript", episode_id)
-                    return episode_id, None
-                except Exception as exc:
-                    return episode_id, str(exc)
-
-        delete_results = await asyncio.gather(*(_delete_blob(i) for i in found_ids))
-        for episode_id, error in delete_results:
-            if error:
-                results.append(
-                    {
-                        "id": episode_id,
-                        "ok": False,
-                        "detail": f"transcript delete failed: {redact_text_urls(error)}",
-                    }
-                )
-            else:
-                ok_to_delete.append(episode_id)
-        if ok_to_delete:
             async with _transaction(pool) as conn:
-                await conn.execute("DELETE FROM episodes WHERE id = ANY($1::uuid[])", ok_to_delete)
+                await conn.execute(
+                    """
+                    UPDATE jobs SET status = 'failed', error = $2
+                    WHERE kind = 'process' AND status IN ('pending', 'claimed')
+                      AND episode_id = ANY($1::uuid[])
+                    """,
+                    found_ids,
+                    "Cancelled by admin delete",
+                )
+                await conn.execute("DELETE FROM episodes WHERE id = ANY($1::uuid[])", found_ids)
                 audit_id = await _audit(
                     "episodes.bulk.delete",
                     target_type="episode-set",
-                    detail={"action": action, "total": len(ids), "ok": len(ok_to_delete)},
+                    detail={"action": action, "total": len(ids), "ok": len(found_ids)},
                     pool=conn,
                 )
         else:
@@ -705,7 +690,7 @@ async def bulk_episode_action(body: BulkActionRequest):
                 target_type="episode-set",
                 detail={"action": action, "total": len(ids), "ok": 0},
             )
-        results.extend({"id": i, "ok": True} for i in ok_to_delete)
+        results.extend({"id": i, "ok": True} for i in found_ids)
         return {
             "queued": sum(1 for r in results if r["ok"]),
             "total": len(ids),

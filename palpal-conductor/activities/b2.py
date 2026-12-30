@@ -1,5 +1,9 @@
 """
-Backblaze B2 transcript storage (S3-compatible API signed with AWS SigV4).
+Legacy Backblaze B2 transcript storage (S3-compatible API signed with AWS SigV4).
+
+Conductor no longer reads or writes raw transcripts in B2; compact transcripts
+live in Postgres. This module remains only as a reader for the one-time
+``migrate_transcripts.py`` migration script (and its tests).
 
 Objects are stored as:  transcripts/{episode_id}.json
 Content:                {"language": "...", "segments": [...]}
@@ -9,13 +13,10 @@ Env vars (each also accepts a *_FILE secret-file variant):
   B2_KEY_ID        — application key ID
   B2_APP_KEY       — application key
   B2_BUCKET        — bucket name
-  B2_DISABLED      — true/1/yes to disable transcript storage
+  B2_DISABLED      — true/1/yes to disable legacy transcript storage
 
-All four are required unless B2_DISABLED=true, which turns transcript storage
-into a no-op. That flag must be set explicitly (local/testing envs only) — if
-it's unset, a missing/partial B2 config is a startup-time error, not a silent
-skip, so a real misconfiguration in prod fails loudly instead of quietly
-losing transcript storage.
+All four are required unless B2_DISABLED=true, which turns transcript access
+into a no-op. Startup config no longer requires any of these.
 """
 
 import asyncio
