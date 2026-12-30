@@ -131,51 +131,61 @@ async def migrate_transcripts(
     for row in rows:
         stats.candidates += 1
         episode_id = str(row["id"])
-        transcript: Any = None
-        source: str | None = None
+        b2_transcript: Any = None
 
         if download_b2 is not None:
             try:
-                transcript = await download_b2(episode_id)
-                if isinstance(transcript, dict):
-                    source = "b2"
-                else:
-                    transcript = None
+                candidate = await download_b2(episode_id)
+                if isinstance(candidate, dict):
+                    b2_transcript = candidate
             except Exception as exc:
                 logger.warning("B2 download failed for episode %s: %s", episode_id, exc)
-                transcript = None
 
-        if transcript is None:
-            job_row = await pool.fetchrow(_JOB_RESULT_FALLBACK_SQL, episode_id)
-            transcript = job_row["transcript"] if job_row else None
-            if isinstance(transcript, dict):
-                source = "job_result"
+        errors: list[str] = []
+        migrated = False
 
-        if not isinstance(transcript, dict):
+        for source in ("b2", "job_result"):
+            if source == "b2":
+                candidate = b2_transcript
+            else:
+                job_row = await pool.fetchrow(_JOB_RESULT_FALLBACK_SQL, episode_id)
+                candidate = job_row["transcript"] if job_row else None
+            if not isinstance(candidate, dict):
+                continue
+            try:
+                data, word_count, language = await transcripts.encode_transcript_in_thread(
+                    candidate
+                )
+                if not dry_run:
+                    await transcripts.save_encoded_transcript(
+                        pool,
+                        episode_id,
+                        data=data,
+                        word_count=word_count,
+                        language=language,
+                    )
+            except Exception as exc:
+                errors.append(f"{source}: {exc}")
+                logger.warning("Could not migrate episode %s from %s: %s", episode_id, source, exc)
+                continue
+            if source == "b2":
+                stats.migrated_from_b2 += 1
+            else:
+                stats.migrated_from_job_result += 1
+            logger.info("Migrated episode %s from %s (%d words)", episode_id, source, word_count)
+            migrated = True
+            break
+
+        if migrated:
+            continue
+
+        if b2_transcript is not None or errors:
+            message = "; ".join(errors) if errors else "transcript could not be decoded"
+            stats.failed.append((episode_id, message))
+            logger.error("Failed to migrate transcript for episode %s: %s", episode_id, message)
+        else:
             stats.missing.append(episode_id)
             logger.warning("No raw transcript found for episode %s", episode_id)
-            continue
-
-        try:
-            data, word_count, language = await transcripts.encode_transcript_in_thread(transcript)
-            if not dry_run:
-                await transcripts.save_encoded_transcript(
-                    pool,
-                    episode_id,
-                    data=data,
-                    word_count=word_count,
-                    language=language,
-                )
-        except Exception as exc:
-            stats.failed.append((episode_id, str(exc)))
-            logger.error("Failed to migrate transcript for episode %s: %s", episode_id, exc)
-            continue
-
-        if source == "b2":
-            stats.migrated_from_b2 += 1
-        else:
-            stats.migrated_from_job_result += 1
-        logger.info("Migrated episode %s from %s (%d words)", episode_id, source, word_count)
 
     if cleanup_jobs and not dry_run:
         result = await pool.execute(_CLEANUP_JOBS_SQL)

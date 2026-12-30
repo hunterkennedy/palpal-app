@@ -45,14 +45,30 @@ def _finite_float(value: Any, field: str) -> float:
     return result
 
 
-def flatten_segments(segments: list[dict]) -> list[dict[str, Any]]:
+def _normalize_segments(segments: Any) -> list:
+    # Legacy B2 objects stored the segments array as a JSON string rather than
+    # a JSON array; accept both (and a second layer of stringification).
+    for _ in range(2):
+        if isinstance(segments, str):
+            try:
+                segments = json.loads(segments)
+            except ValueError as exc:
+                raise TranscriptFormatError("transcript segments is not valid JSON") from exc
+        else:
+            break
+    if not isinstance(segments, list):
+        raise TranscriptFormatError("transcript segments must be a list")
+    return segments
+
+
+def flatten_segments(segments: Any) -> list[dict[str, Any]]:
     """Flatten Whisper segments into an ordered word stream.
 
     Mirrors the fallback used when a segment has no word-level timestamps:
     split its text and synthesize evenly-spaced timings across the segment.
     """
     words: list[dict[str, Any]] = []
-    for seg in segments:
+    for seg in _normalize_segments(segments):
         if not isinstance(seg, dict):
             raise TranscriptFormatError("transcript segment must be an object")
         seg_words = seg.get("words") or []
@@ -99,8 +115,6 @@ def encode_transcript(transcript: dict) -> tuple[bytes, int, str]:
     if not isinstance(transcript, dict):
         raise TranscriptFormatError("transcript must be an object")
     segments = transcript.get("segments", [])
-    if not isinstance(segments, list):
-        raise TranscriptFormatError("transcript segments must be a list")
     words = flatten_segments(segments)
     if not words:
         raise TranscriptFormatError("transcript has no words")

@@ -43,6 +43,21 @@ def test_encode_decode_roundtrip_drops_duplicates_and_falls_back_to_segment_text
     assert words[3]["end"] == 3.5
 
 
+def test_encode_accepts_legacy_stringified_segments():
+    payload = _sample_transcript()
+    legacy = {"language": "en", "segments": json.dumps(payload["segments"])}
+    data, word_count, language = transcripts.encode_transcript(legacy)
+    assert word_count == 4
+    assert language == "en"
+    decoded = transcripts.decode_transcript(data, language=language)
+    assert [w["word"] for w in decoded["segments"][0]["words"]] == [
+        "hello",
+        "world",
+        "again",
+        "now",
+    ]
+
+
 def test_encode_rejects_empty_or_malformed_transcripts():
     bad_cases: list[Any] = [
         None,
@@ -137,6 +152,25 @@ async def test_migrate_transcripts_uses_b2_then_job_fallback_and_strips_results(
     cleanup = [sql for sql, _ in pool.execute_calls if "UPDATE jobs j" in sql]
     assert len(cleanup) == 1
     assert "episode_transcripts" in cleanup[0]
+
+
+@pytest.mark.asyncio
+async def test_migrate_transcripts_falls_back_when_b2_shape_is_invalid():
+    pool = FakePool(
+        fetch_results=[[{"id": "ep-1"}]],
+        fetchrow_results=[{"transcript": _sample_transcript()}],
+        fetchval_results=[0],
+        execute_result=lambda sql, args: "UPDATE 1" if "UPDATE jobs" in sql else "OK",
+    )
+
+    async def fake_download(episode_id):
+        return {"language": "en", "segments": "not a json array"}
+
+    stats = await migrate_transcripts.migrate_transcripts(pool, download_b2=fake_download)
+    assert stats.migrated_from_job_result == 1
+    assert stats.migrated_from_b2 == 0
+    assert stats.missing == []
+    assert stats.failed == []
 
 
 @pytest.mark.asyncio
