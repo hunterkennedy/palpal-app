@@ -1,0 +1,294 @@
+# IONOS Production Cutover: Quadlet + Podman Secrets + Full Rotation
+
+Status: **planned / not yet executed** (backup unit fix already applied 2026-12-28).
+Target release: **`3.4.0`** (production currently runs `3.3.5`).
+Last updated: 2026-12-29.
+
+This file records everything needed to execute the cutover in a fresh session without
+re-discovering the host. Do **not** write secret values into this file.
+
+---
+
+## 1. Access & host layout
+
+- SSH alias: `ionos` (`hunter@74.208.190.89`), key `~/.ssh/ionos_id_ed25519`.
+- Passwordless `sudo` works for `hunter`. `sudo -u palpal -H ...` works.
+- OS: AlmaLinux 9.9, kernel 5.14 (x86_64), SELinux **Enforcing**, firewalld public (ssh only),
+  rootless Podman **5.8.2**, no Docker, no `git`, no `podman-compose`, no `node`/`npm`
+  (has `openssl`, `python3`).
+- Resources: 1.7 GiB RAM + 1 GiB swap, ~69 GB free disk.
+- Runtime user: **`palpal`** (UID 1001, linger enabled), rootless storage under
+  `/home/palpal/.local/share/containers/storage`.
+- Quadlet unit dir: `/home/palpal/.config/containers/systemd/`
+  - `palpal-postgres.container`
+  - `palpal-conductor.container`
+  - `palpal-frontend.container`
+  - `palpal-postgres-data.volume`
+  - `palpal.network` (single bridge; all three services currently share it)
+- Env files (mode `0600`, `palpal:palpal`): `/opt/palpal/podman/env/{postgres,conductor,frontend}.env`.
+  Current keys:
+  - `postgres.env`: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`
+  - `frontend.env`: `PORT`, `NODE_ENV`, `CONDUCTOR_URL`, `CONDUCTOR_ADMIN_KEY`,
+    `ADMIN_PASSWORD` (plaintext), `JWT_SECRET`, `BLURB_API_KEY`
+  - `conductor.env`: `DATABASE_URL` (owner role), `BLURB_API_KEY`, `PORT`,
+    `CONDUCTOR_ADMIN_KEY`, `B2_ENDPOINT_URL`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`
+- Deployment helper: `/home/palpal/update-palpal.sh <tag>` (run as `palpal` via
+  `sudo -u palpal -H /home/palpal/update-palpal.sh 3.4.0`). It:
+  - refuses non-palpal user; uses flock; saves rollback image tags; runs B2 backup via
+    `sudo -n /usr/local/sbin/palpal-backup.sh`; pulls exact frontend/conductor GHCR tag;
+    rewrites Quadlet `Image=` lines; restarts conductor then frontend; waits healthy
+    (conductor up to 900s); verifies HTTP; rolls back images on failure.
+  - **Warning:** image rollback will not undo DB migrations/URL encryption.
+- `/home/hunter/update-palpal.sh` is a thin wrapper: `exec sudo -n -u palpal -H /home/palpal/update-palpal.sh "$@"`.
+- Sudoers: `/etc/sudoers.d/90-palpal-backup` allows `palpal` to run
+  `/usr/local/sbin/palpal-backup.sh` as root NOPASSWD.
+- Cloudflare tunnel: `cloudflared.service` (system service, config `/etc/cloudflared/config.yml`,
+  creds `/etc/cloudflared/<tunnel-id>.json`). Currently only:
+  ```yaml
+  ingress:
+    - hostname: palpal.app
+      service: http://localhost:3001
+    - service: http_status:404
+  ```
+- Backups: root systemd timer/service + restic to Backblaze B2:
+  - `/usr/local/sbin/palpal-backup.sh`, `/etc/palpal-backup.env` (B2/restic repo, mode 600 root),
+    `/etc/palpal-backup/restic-password` (mode 600 root), `/usr/local/bin/restic`.
+  - `palpal-backup.timer`: daily 03:30 America/Los_Angeles, `Persistent=true`.
+  - Retention: `--keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune`, tag `palpal-db`.
+  - Dumps via `podman exec palpal-postgres pg_dump -Fc -Z6` run as `palpal` user.
+
+## 2. Current production state (at time of writing)
+
+- Containers (`sudo -u palpal -H sh -c 'cd /home/palpal && XDG_RUNTIME_DIR=/run/user/1001 podman ps'`):
+  - `palpal-postgres` `docker.io/library/postgres:16-alpine`, healthy, `127.0.0.1:5432`
+  - `palpal-conductor` `ghcr.io/hunterkennedy/palpal-conductor:3.3.5`, healthy, `127.0.0.1:8000`
+  - `palpal-frontend` `ghcr.io/hunterkennedy/palpal-frontend:3.3.5`, healthy, `127.0.0.1:3001`
+- Images retained: 3.3.5 and 3.3.4 plus `rollback-pre-*` tags.
+- Database schema: **49 migrations applied**, last `049_analytics_feature_usage.sql`.
+  - `sources`: 18 rows, **0 encrypted** (all plaintext; no `palpal_app` role yet).
+  - Tables `schema_migrations` and `admin_audit` exist.
+  - Existing production commit predates migrations 050–054 and URL encryption.
+- Cloudflared route `/api/worker/*` currently goes to frontend (old frontend requires
+  `X-API-Key` and proxies). Current `curl 127.0.0.1:3001/api/worker/jobs/next` → 401 (no key).
+- Container hardening currently: all three `NoNewPrivileges=true`, conductor/frontend
+  `DropCapability=all`; log driver `journald`; single network; no memory limits;
+  Postgres image tag (not digest) and no capability drop.
+
+## 3. Backup incident fixed 2026-12-28
+
+- `/etc/systemd/system/palpal-backup.service` had `Requires=docker.service` and
+  `After=docker.service network-online.target`; Docker is not installed, so the timer
+  had been failed since the Dec 24 reboot.
+- Fix applied: removed `Requires=docker.service`, set `After=network-online.target`
+  (pre-edit backup at `/tmp/palpal-backup.service.bak.<epoch>`).
+- Verified: `systemctl daemon-reload`, timer reset/restarted (active + enabled),
+  manual `systemctl start palpal-backup.service` succeeded (exit 0, 2m44s).
+- New restic snapshot: **`21fce3f9`**, 2026-12-28 21:54:56 local, 1.212 GiB.
+  Earlier snapshots: `9eb9f88e` (Dec 16 06:22), `853b0216` (Dec 16 22:54).
+- Next timer run at recording: Dec 29 2026 11:31 UTC (~03:31 PST).
+
+## 4. Repo state relevant to cutover
+
+- Current repo commit at planning: `2077506 Fix second-wave security audit findings`
+  (previous `44bc388`, `170b026`, `4e861af`). CI all green; 0 open Dependabot alerts.
+- New architecture in repo expects:
+  - `SOURCE_URL_ENCRYPTION_KEY` mandatory for conductor startup (64 hex/base64 32-byte key).
+  - Hash-only admin (`ADMIN_PASSWORD_HASH` / `_FILE`; plaintext `ADMIN_PASSWORD` only legacy fallback).
+  - Worker gateway (`palpal-worker-gateway/nginx.conf.template`) forwarding client
+    `X-API-Key` to conductor; gateway does **not** hold `BLURB_API_KEY`; default body
+    limit 1m, 65m only on UUID `complete` path.
+  - Frontend no longer serves `/api/worker/*`; route `/api/worker/*` to gateway `127.0.0.1:8002`.
+  - Conductor runtime uses app-role `DATABASE_URL`; migrations use owner `MIGRATION_DATABASE_URL`.
+  - Secrets can be supplied as files via `<NAME>_FILE` env vars for all secret values
+    (backend, frontend, postgres entrypoint supports `POSTGRES_PASSWORD_FILE`).
+  - Conductor first startup runs migrations 050–054 then one-time encrypted URL backfill
+    (`settings.url_encryption_backfill_v1` marker); can take seconds/minutes and uses RAM.
+- Local dev machine (`/home/hunter/Projects/palpal-app`):
+  - **Not logged into GHCR** (`podman login --get-login ghcr.io` fails); `gh` token lacks
+    `write:packages`. Run `podman login ghcr.io` before building/pushing.
+  - Build/push: `scripts/build-push.sh 3.4.0` (refuses dirty tree; pushes version tags only;
+    no `latest`; rollback tags preserved by update script).
+  - Local stack/verify commands exist (`docker-compose.yml`, `scripts/check-csp.sh`,
+    `scripts/backup-crypt.mjs`, etc.); production host does NOT use Compose.
+
+## 5. Agreed architecture decisions
+
+1. **Stay on Quadlet + rootless Podman** (do not switch IONOS to Compose).
+2. **Secrets: rootless Podman secrets + Quadlet `Secret=` mounts** (type mount, default
+   target `/run/secrets/<name>`, mode 0444 by default; readable by non-root app users).
+   Containers receive only `*_FILE=/run/secrets/<name>` env vars; non-secret topology stays
+   in Quadlet `Environment=` lines or small non-secret env files.
+   Delete secret values from `/opt/palpal/podman/env/*.env` after migration.
+3. **Rotate everything in the cutover window** (backup already fixed).
+4. **Target image tag: `3.4.0`**.
+5. **Keep restic/B2 backup on host** (already encrypted/offsite); rotate its keys/password
+   during cutover. Root system backup files stay `0600 root` (optionally later
+   `systemd-creds`/TPM).
+6. **Cloudflare tunnel credential rotation optional**; ingress path change is required.
+7. **Rollback plan:** image rollback is unsafe after URL backfill/schema changes; restore
+   pre-deploy restic snapshot if needed. Verify snapshot before starting.
+
+### Secret inventory / mapping
+
+Podman secret names (create as `palpal` user; `printf '%s' "$VALUE" | sudo -u palpal -H podman secret create --replace NAME -`):
+
+| Secret name | Used by | Env var in container |
+|---|---|---|
+| `database_url` | conductor | `DATABASE_URL_FILE=/run/secrets/database_url` (app role DSN) |
+| `migration_database_url` | conductor | `MIGRATION_DATABASE_URL_FILE=/run/secrets/migration_database_url` (owner DSN) |
+| `conductor_admin_key` | conductor + frontend | `CONDUCTOR_ADMIN_KEY_FILE` |
+| `blurb_api_key` | conductor only | `BLURB_API_KEY_FILE` (gateway does NOT need it) |
+| `source_url_encryption_key` | conductor | `SOURCE_URL_ENCRYPTION_KEY_FILE` |
+| `b2_endpoint_url`, `b2_key_id`, `b2_app_key`, `b2_bucket` | conductor | `B2_*_FILE` |
+| `postgres_password` | postgres | `POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password` |
+| `palpal_app_password` | postgres fresh init/role scripts (optional for existing volume) | `PALPAL_APP_PASSWORD_FILE` |
+| `jwt_secret` | frontend | `JWT_SECRET_FILE` |
+| `admin_password_hash` | frontend | `ADMIN_PASSWORD_HASH_FILE` |
+
+Quadlet example (conductor):
+```ini
+[Container]
+Secret=database_url,type=mount
+Secret=migration_database_url,type=mount
+Secret=conductor_admin_key,type=mount
+Secret=blurb_api_key,type=mount
+Secret=source_url_encryption_key,type=mount
+Secret=b2_endpoint_url,type=mount
+Secret=b2_key_id,type=mount
+Secret=b2_app_key,type=mount
+Secret=b2_bucket,type=mount
+Environment=DATABASE_URL_FILE=/run/secrets/database_url
+Environment=MIGRATION_DATABASE_URL_FILE=/run/secrets/migration_database_url
+Environment=CONDUCTOR_ADMIN_KEY_FILE=/run/secrets/conductor_admin_key
+Environment=BLURB_API_KEY_FILE=/run/secrets/blurb_api_key
+Environment=SOURCE_URL_ENCRYPTION_KEY_FILE=/run/secrets/source_url_encryption_key
+Environment=B2_ENDPOINT_URL_FILE=/run/secrets/b2_endpoint_url
+Environment=B2_KEY_ID_FILE=/run/secrets/b2_key_id
+Environment=B2_APP_KEY_FILE=/run/secrets/b2_app_key
+Environment=B2_BUCKET_FILE=/run/secrets/b2_bucket
+Environment=PORT=8000
+```
+Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; remove
+`ADMIN_PASSWORD` and `BLURB_API_KEY` from frontend. Non-secret frontend env: `PORT=3001`,
+`NODE_ENV=production`, `CONDUCTOR_URL=http://palpal-conductor:8000`,
+`TRUSTED_PROXY_HEADER=cf-connecting-ip`.
+
+### Required Quadlet / cloudflared changes
+
+1. **New `palpal-worker-gateway.container`:**
+   - Image: `docker.io/nginxinc/nginx-unprivileged:1.27-alpine@sha256:28d91bdce70ad09025ea901458fdd149259d8e05982ade79d4ef2c0d9470eb48`
+     (same digest as repo compose).
+   - Mount `palpal-worker-gateway/nginx.conf.template` (copy to host e.g.
+     `/opt/palpal/podman/worker-gateway/nginx.conf.template`, mode `0644`) at
+     `/etc/nginx/templates/default.conf.template:ro,Z` (SELinux `Z`).
+   - `Environment=CONDUCTOR_URL=http://palpal-conductor:8000` (template uses envsubst).
+   - `PublishPort=127.0.0.1:8002:8080`, `Network` web network, `NoNewPrivileges=true`,
+     `DropCapability=all`, `ReadOnly=true`, tmpfs for `/etc/nginx/conf.d`,
+     `/var/cache/nginx`, `/tmp`, healthcheck `/health`, `LogDriver=journald`.
+   - Gateway holds **no** secrets and forwards client `X-API-Key`; blurb must send it.
+   - `systemctl --user daemon-reload` (with `XDG_RUNTIME_DIR=/run/user/1001`).
+2. **Cloudflared config** `/etc/cloudflared/config.yml`:
+   ```yaml
+   ingress:
+     - hostname: palpal.app
+       path: ^/api/worker(/.*)?$
+       service: http://localhost:8002
+     - hostname: palpal.app
+       service: http://localhost:3001
+     - service: http_status:404
+   ```
+   Restart `cloudflared.service`. Test: no key → 401; wrong key → 401; valid key → 200/204;
+   blocked path → 404; PUT → 405.
+3. **Network split (recommended):** `palpal-data.network` (postgres + conductor),
+   `palpal-web.network` (conductor + frontend + gateway); update units; verify frontend/gateway
+   cannot resolve postgres.
+4. **Postgres image pin + caps:** pin `postgres:16-alpine` by digest
+   (`docker.io/library/postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae`);
+   optionally `DropCapability=all` + minimal `CHOWN DAC_OVERRIDE FOWNER SETGID SETUID`.
+   Note Quadlet `HealthCmd=pg_isready -U palpal -d palpal` currently hardcodes username.
+5. **Existing DB volume role migration:** create/alter `palpal_app` least-privilege role
+   (DML on public tables/sequences, CONNECT/USAGE, ALTER DEFAULT PRIVILEGES, revoke DDL/
+   schema_migrations writes/admin_audit DELETE/TRUNCATE/TEMP), update `database_url`/`migration_database_url`.
+   New conductor `db_migrations` re-applies hardening on startup; `postgres-init/01-app-role.sh`
+   only runs on fresh volumes. Can port `scripts/init-db-roles.sh` logic via SSH/SQL; no repo
+   on host.
+6. **Update `/home/palpal/update-palpal.sh`?** Current script updates only frontend/conductor
+   units; gateway is fixed image, but if future updates need env/secret/unit changes handle
+   separately. Consider adding gateway unit to repo docs/templates.
+
+## 6. User inputs / prerequisites before execution
+
+- [ ] Confirm maintenance window & go-ahead; pause pipeline via admin (`/admin/scheduler/pause`)
+      and wait for current blurb job to finish before cutover.
+- [ ] On local dev machine: `podman login ghcr.io` (currently not logged in; need push rights),
+      build/push tag **3.4.0**: `scripts/build-push.sh 3.4.0` (clean tree).
+- [ ] Decide new admin password (user supplies, or authorize assistant to generate and show
+      once via secure terminal/root-only file; only scrypt hash stored).
+- [ ] Decide new restic password (user supplies/stores in password manager, or authorize
+      generation). Rotate via `restic key add` → update `/etc/palpal-backup/restic-password`
+      → verify backup → `restic key remove` old key ID.
+- [ ] Create new Backblaze B2 application key(s) in B2 console: app transcript key and ideally
+      separate backup key. Place IDs/keys in mode-`0600` file on IONOS (e.g.
+      `/opt/palpal/new-b2.env`) rather than chat; tell assistant when ready. Or defer B2/restic
+      rotation to later.
+- [ ] Plan blurb update: assistant generates new `BLURB_API_KEY`; user updates blurb config on
+      GPU host and restarts blurb during window (blurb must send `X-API-Key`; confirm its
+      `WEB_URL` path is `https://palpal.app` + `/api/worker/...`).
+- [ ] Optional: rotate Cloudflare tunnel credentials (dashboard/API; not required for ingress
+      route change).
+- [ ] Decide whether assistant may write a one-time `0600` secret export file on IONOS for user
+      to copy into password manager and delete (must save `source_url_encryption_key`, DB
+      passwords, `JWT_SECRET`, admin/worker keys, restic password; losing URL encryption key
+      makes existing encrypted URLs unrecoverable).
+- [ ] Confirm full hardening scope: Podman secrets + new gateway unit + cloudflared path +
+      network split + Postgres image pin/caps + env cleanup (all recommended).
+
+## 7. Cutover sequence (for next session)
+
+1. Fresh restic snapshot + verify restore capability; pause pipeline processing.
+2. Build/push images `3.4.0` from local clean repo.
+3. On IONOS: generate app secrets (DB owner/app passwords, `CONDUCTOR_ADMIN_KEY`,
+   `BLURB_API_KEY`, `JWT_SECRET`, admin scrypt hash from new password,
+   `SOURCE_URL_ENCRYPTION_KEY`). Do not print values in logs/chat.
+4. Rotate/alter DB roles: `ALTER ROLE palpal PASSWORD ...`; create/alter `palpal_app` with
+   new password/grants/revokes; verify app role cannot DDL, write `schema_migrations`, delete
+   `admin_audit`, or use TEMP.
+5. Create/replace Podman secrets; rewrite Quadlet units to `Secret=` + `*_FILE` envs;
+   add gateway unit/config; remove secret values from `/opt/palpal/podman/env/*.env`;
+   update `postgres.env` for `POSTGRES_PASSWORD_FILE` (and `PALPAL_APP_PASSWORD_FILE` if mounted).
+6. Update cloudflared config; reload/restart cloudflared; verify gateway auth behavior
+   (401 no/wrong key, 200/204 valid key, 404 blocked, 405 PUT).
+7. Deploy via `sudo -u palpal -H /home/palpal/update-palpal.sh 3.4.0` (or equivalent Quadlet
+   image/unit updates). Watch conductor logs for migrations 050–054 and URL backfill marker;
+   allow up to 900s; monitor memory (1.7 GiB host).
+8. Rotate blurb key on GPU host; verify blurb polling/jobs and transcript upload.
+9. Rotate B2 app/backup keys + restic password as planned; run manual backup/verify snapshot;
+   remove old B2 keys after success.
+10. Post-deploy checks:
+    - containers healthy, `/api/health` 200, conductor `/health/ready` 200 (54 migrations, 0 pending)
+    - admin login with new password/hash; search/podcasts/chunks work; CSP nonce present
+    - gateway 401 without/wrong key, valid key works; blocked path 404; frontend `/api/worker` 404
+    - DB: `palpal_app` sessions active; app role privileges denied as above; `sources` all
+      `enc:v1:` (18/18), no plaintext HTTP URLs in `jobs.payload`/`jobs.result`
+    - `podman inspect` no secret values in env; `podman secret ls` names only; no old secrets
+      in env files; restic new snapshot exists; timer active.
+11. Save/delete one-time secret export; update this doc with completion date, image digest/tag,
+    snapshot IDs, and any deviations.
+
+## 8. Known caveats / residuals
+
+- Production has no repo checkout; manual Quadlet/env/SQL edits via SSH or copy repo scripts.
+- `update-palpal.sh` image rollback is unsafe after migrations/encryption; restore restic
+  snapshot instead. Keep pre-deploy snapshot verified.
+- Host memory 1.7 GiB; URL backfill scans jobs table; monitor swap/health; do not interrupt.
+- Podman rootless secrets are protected by user storage perms (`0700`), not extra at-rest
+  encryption beyond host disk; use full-disk encryption/systemd-creds if stronger at-rest
+  requirement.
+- Restic/B2 backup keys remain root-owned host files; Cloudflare tunnel creds in
+  `/etc/cloudflared`; optional rotation separate.
+- `SOURCE_URL_ENCRYPTION_KEY` rotation currently manual only (no key-versioned re-encryption
+  tool); back it up offline.
+- Old frontend config contains plaintext `ADMIN_PASSWORD` and `BLURB_API_KEY` until cutover;
+  remove during migration.
+- Production images still 3.3.5 until cutover; new image tag `3.4.0` not yet built/pushed.
+- After cutover, ensure `/opt/palpal/podman/env` only contains non-secret config.

@@ -354,6 +354,8 @@ podman compose up -d --build
 
 ### Production deployment
 
+> **IONOS production host:** it runs rootless Podman + systemd **Quadlet** (not Compose). See [`docs/ionos-cutover.md`](docs/ionos-cutover.md) for the recorded host layout, backup incident/fix, Podman-secrets migration plan, full rotation checklist, and cutover steps.
+
 Build/push and deploy are separate so production runs an explicit immutable release:
 
 ```bash
