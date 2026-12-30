@@ -1,8 +1,8 @@
 # IONOS Production Cutover: Quadlet + Podman Secrets + Full Rotation
 
-Status: **planned / not yet executed** (backup unit fix already applied 2026-12-28).
+Status: **in progress** — release `3.4.0` built/pushed 2026-12-30; host cutover not yet executed.
 Target release: **`3.4.0`** (production currently runs `3.3.5`).
-Last updated: 2026-12-29.
+Last updated: 2026-12-30.
 
 This file records everything needed to execute the cutover in a fresh session without
 re-discovering the host. Do **not** write secret values into this file.
@@ -174,30 +174,74 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
 1. **New `palpal-worker-gateway.container`:**
    - Image: `docker.io/nginxinc/nginx-unprivileged:1.27-alpine@sha256:28d91bdce70ad09025ea901458fdd149259d8e05982ade79d4ef2c0d9470eb48`
      (same digest as repo compose).
-   - Mount `palpal-worker-gateway/nginx.conf.template` (copy to host e.g.
-     `/opt/palpal/podman/worker-gateway/nginx.conf.template`, mode `0644`) at
-     `/etc/nginx/templates/default.conf.template:ro,Z` (SELinux `Z`).
-   - `Environment=CONDUCTOR_URL=http://palpal-conductor:8000` (template uses envsubst).
-   - `PublishPort=127.0.0.1:8002:8080`, `Network` web network, `NoNewPrivileges=true`,
-     `DropCapability=all`, `ReadOnly=true`, tmpfs for `/etc/nginx/conf.d`,
-     `/var/cache/nginx`, `/tmp`, healthcheck `/health`, `LogDriver=journald`.
-   - Gateway holds **no** secrets and forwards client `X-API-Key`; blurb must send it.
-   - `systemctl --user daemon-reload` (with `XDG_RUNTIME_DIR=/run/user/1001`).
+   - Copy the updated `palpal-worker-gateway/nginx.conf.template` to the host e.g.
+     `/opt/palpal/podman/worker-gateway/nginx.conf.template`, mode `0644`, and mount it at
+     `/etc/nginx/templates/default.conf.template:ro,Z` (SELinux `Z`). The updated template
+     disables request buffering on `/complete` and sets `Cache-Control: private, no-store`.
+   - Gateway nginx resolves `CONDUCTOR_URL` once at startup, so Quadlet ordering and restart
+     propagation are required. Use:
+     ```ini
+     [Unit]
+     Description=Palpal worker gateway (rootless Podman)
+     Wants=palpal-web.network
+     After=palpal-web.network palpal-conductor.service
+     Requires=palpal-conductor.service
+     PartOf=palpal-conductor.service
+
+     [Container]
+     ContainerName=palpal-worker-gateway
+     Image=docker.io/nginxinc/nginx-unprivileged:1.27-alpine@sha256:28d91bdce70ad09025ea901458fdd149259d8e05982ade79d4ef2c0d9470eb48
+     Environment=CONDUCTOR_URL=http://palpal-conductor:8000
+     Network=palpal-web.network
+     NetworkAlias=palpal-worker-gateway
+     PublishPort=127.0.0.1:8002:8080
+     User=101:101
+     NoNewPrivileges=true
+     DropCapability=all
+     ReadOnly=true
+     Tmpfs=/etc/nginx/conf.d:rw,mode=1777,size=1m
+     Tmpfs=/var/cache/nginx:rw,mode=1777,size=16m
+     Tmpfs=/tmp:rw,mode=1777,size=16m
+     Volume=/opt/palpal/podman/worker-gateway/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro,Z
+     LogDriver=journald
+     HealthCmd=wget -qO- http://127.0.0.1:8080/health > /dev/null 2>&1 || exit 1
+     HealthInterval=15s
+     HealthTimeout=5s
+     HealthRetries=5
+     HealthStartPeriod=10s
+
+     [Service]
+     Restart=on-failure
+     RestartSec=5
+
+     [Install]
+     WantedBy=default.target
+     ```
+     `PartOf` restarts the gateway whenever conductor is restarted/recreated. After any manual
+     conductor recreation without systemd, restart the gateway too.
+   - Gateway holds **no** secrets and forwards client `X-API-Key`; blurb keeps sending it.
+   - `systemctl --user daemon-reload` (with `XDG_RUNTIME_DIR=/run/user/1001`) after **all**
+     unit/network changes.
 2. **Cloudflared config** `/etc/cloudflared/config.yml`:
    ```yaml
    ingress:
      - hostname: palpal.app
        path: ^/api/worker(/.*)?$
-       service: http://localhost:8002
+       service: http://127.0.0.1:8002
      - hostname: palpal.app
-       service: http://localhost:3001
+       service: http://127.0.0.1:3001
      - service: http_status:404
    ```
-   Restart `cloudflared.service`. Test: no key → 401; wrong key → 401; valid key → 200/204;
-   blocked path → 404; PUT → 405.
-3. **Network split (recommended):** `palpal-data.network` (postgres + conductor),
-   `palpal-web.network` (conductor + frontend + gateway); update units; verify frontend/gateway
-   cannot resolve postgres.
+   Validate before restart: `sudo cloudflared tunnel ingress validate`, then restart
+   `cloudflared.service`. Do this only **after** the new conductor/frontend/gateway are healthy
+   and the gateway passes local auth tests. Test: no key → 401; wrong key → 401; valid key →
+   200/204; blocked path → 404; PUT → 405.
+3. **Network split:** `palpal-data.network` (postgres + conductor), `palpal-web.network`
+   (conductor + frontend + gateway). Keep `NetworkAlias=postgres` on the Postgres unit on
+   `palpal-data.network` so DSN host `postgres` resolves (the existing production unit already
+   has this alias). Conductor must attach to both networks; frontend/gateway only to web.
+   Verify frontend/gateway cannot resolve postgres. Moving Postgres to the new network requires
+   recreating Postgres and conductor together in the sequence below.
 4. **Postgres image pin + caps:** pin `postgres:16-alpine` by digest
    (`docker.io/library/postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae`);
    optionally `DropCapability=all` + minimal `CHOWN DAC_OVERRIDE FOWNER SETGID SETUID`.
@@ -208,9 +252,11 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
    New conductor `db_migrations` re-applies hardening on startup; `postgres-init/01-app-role.sh`
    only runs on fresh volumes. Can port `scripts/init-db-roles.sh` logic via SSH/SQL; no repo
    on host.
-6. **Update `/home/palpal/update-palpal.sh`?** Current script updates only frontend/conductor
-   units; gateway is fixed image, but if future updates need env/secret/unit changes handle
-   separately. Consider adding gateway unit to repo docs/templates.
+6. **Update `/home/palpal/update-palpal.sh`:** current script restarts conductor then frontend;
+   with the gateway `PartOf=palpal-conductor.service` it should restart automatically. Also add
+   an explicit gateway health/restart check (or ensure the script restarts
+   `palpal-worker-gateway.service` after frontend) so future updates never leave stale nginx DNS.
+   No repo on host; patch during cutover and verify.
 
 ## 6. User inputs / prerequisites before execution
 
@@ -223,17 +269,14 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
 - [ ] Decide new restic password (user supplies/stores in password manager, or authorize
       generation). Rotate via `restic key add` → update `/etc/palpal-backup/restic-password`
       → verify backup → `restic key remove` old key ID.
-- [ ] Only if rotating restic backup: create a new Backblaze B2 application key for the restic
-      backup bucket (the app transcript key/bucket is being retired after migration — do not
-      create a new app key). Place IDs/keys in a mode-`0600` file on IONOS (e.g.
-      `/opt/palpal/new-b2.env`) rather than chat; tell assistant when ready. Or defer restic
-      rotation to later. Keep the old app transcript key/env values available until
-      `migrate_transcripts.py` reports success.
-- [ ] Plan blurb update: assistant generates new `BLURB_API_KEY`; user updates blurb config on
-      GPU host and restarts blurb during window (blurb must send `X-API-Key`; confirm its
-      `WEB_URL` path is `https://palpal.app` + `/api/worker/...`).
-- [ ] Optional: rotate Cloudflare tunnel credentials (dashboard/API; not required for ingress
-      route change).
+- [ ] Restic backup B2 key rotation: **deferred** — keep the same backup B2 key; still rotate
+      the restic repo password safely. Keep the old app transcript key/env values available
+      until `migrate_transcripts.py` reports success.
+- [ ] Blurb key rotation: **deferred** — keep the same `BLURB_API_KEY`; no blurb/GPU-host config
+      change is needed (blurb already sends `X-API-Key` to its existing
+      `https://palpal.app/api/worker/...` URL).
+- [ ] Cloudflare tunnel credential rotation: **deferred**; the ingress path change is still
+      required.
 - [ ] Decide whether assistant may write a one-time `0600` secret export file on IONOS for user
       to copy into password manager and delete (must save `source_url_encryption_key`, DB
       passwords, `JWT_SECRET`, admin/worker keys, restic password; losing URL encryption key
@@ -251,27 +294,37 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
 4. Rotate/alter DB roles: `ALTER ROLE palpal PASSWORD ...`; create/alter `palpal_app` with
    new password/grants/revokes; verify app role cannot DDL, write `schema_migrations`, delete
    `admin_audit`, or use TEMP.
-5. Create/replace Podman secrets; rewrite Quadlet units to `Secret=` + `*_FILE` envs;
-   add gateway unit/config; remove secret values from `/opt/palpal/podman/env/*.env`;
-   update `postgres.env` for `POSTGRES_PASSWORD_FILE` (and `PALPAL_APP_PASSWORD_FILE` if mounted).
-   **Exception:** temporarily keep the legacy plaintext `B2_*` lines in `conductor.env` until
-   step 7b migrates existing transcripts; new conductor ignores them but the migration script
-   needs them. Do not create `b2_*` Podman secrets.
-6. Update cloudflared config; reload/restart cloudflared; verify gateway auth behavior
-   (401 no/wrong key, 200/204 valid key, 404 blocked, 405 PUT).
-7. Deploy via `sudo -u palpal -H /home/palpal/update-palpal.sh 3.4.0` (or equivalent Quadlet
-   image/unit updates). Watch conductor logs for migrations 050–056 and URL backfill marker;
-   allow up to 900s; monitor memory (1.7 GiB host).
+5. Create/replace Podman secrets; create `palpal-data.network` and `palpal-web.network`;
+   rewrite Quadlet units for `Secret=` + `*_FILE` envs and the new networks (Postgres keeps
+   `NetworkAlias=postgres` on data; conductor on both; frontend/gateway on web); add the
+   gateway unit and updated nginx template. Remove other secret values from
+   `/opt/palpal/podman/env/*.env`; update `postgres.env` for `POSTGRES_PASSWORD_FILE` (and
+   `PALPAL_APP_PASSWORD_FILE` if mounted). **Exception:** temporarily keep the legacy plaintext
+   `B2_*` lines in `conductor.env` until step 7b migrates existing transcripts; new conductor
+   ignores them but the migration script needs them. Do not create `b2_*` Podman secrets.
+   Run `systemctl --user daemon-reload` with `XDG_RUNTIME_DIR=/run/user/1001` after all unit
+   changes.
+6. Bring up the new topology in this order (do **not** switch cloudflared yet):
+   1. Recreate Postgres on `palpal-data.network` with the pinned image/caps; wait healthy.
+   2. Restart/recreate conductor on data+web with image `3.4.0` and new secrets; watch logs for
+      migrations 050–056 and URL backfill marker (allow up to 900s; monitor memory).
+   3. Restart frontend on `palpal-web.network` with image `3.4.0`; wait healthy.
+   4. Start `palpal-worker-gateway` on `palpal-web.network`; verify local health and gateway
+      behavior on `127.0.0.1:8002` (401 no/wrong key, 200/204 valid key, 404 blocked, 405 PUT).
+   Only then update/validate/restart cloudflared to route `/api/worker/*` to `127.0.0.1:8002`;
+   verify public worker path and blurb polling/jobs with the existing key.
    - **7b. Migrate raw transcripts before removing B2 creds:**
      `sudo -u palpal -H sh -c 'XDG_RUNTIME_DIR=/run/user/1001 podman exec palpal-conductor python migrate_transcripts.py --dry-run'`
      then run without `--dry-run`. Verify summary has `missing=0`, `failed=0`,
      `remaining_job_transcripts=0`, and spot-check re-chunk/merge. Then remove the legacy
      `B2_*` lines from `/opt/palpal/podman/env/conductor.env` and recreate conductor; delete
      the legacy B2 transcript bucket/app key only after this succeeds.
-8. Rotate blurb key on GPU host; verify blurb polling/jobs and transcript upload.
-9. Rotate restic backup B2 key + restic password as planned; run manual backup/verify snapshot;
-   remove old backup key after success. Remove the old app transcript B2 key/bucket after
-   migration verification (no replacement app key needed).
+8. Verify blurb polling/jobs and transcript upload with the existing `BLURB_API_KEY` (no blurb
+   config change needed).
+9. Rotate the restic repo password (keep the same restic backup B2 key): `restic key add` →
+   update `/etc/palpal-backup/restic-password` → verify backup/unlock → `restic key remove`
+   old key. Run manual backup/verify snapshot. Remove the old app transcript B2 key/bucket
+   after migration verification (no replacement app key needed).
 10. Post-deploy checks:
     - containers healthy, `/api/health` 200, conductor `/health/ready` 200 (56 migrations, 0 pending)
     - admin login with new password/hash; search/podcasts/chunks work; CSP nonce present
@@ -302,5 +355,7 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
   tool); back it up offline.
 - Old frontend config contains plaintext `ADMIN_PASSWORD` and `BLURB_API_KEY` until cutover;
   remove during migration.
-- Production images still 3.3.5 until cutover; new image tag `3.4.0` not yet built/pushed.
+- Production images still 3.3.5 until cutover; new image tag `3.4.0` is built/pushed.
 - After cutover, ensure `/opt/palpal/podman/env` only contains non-secret config.
+- Worker gateway resolves conductor once at nginx startup; keep `PartOf`/restart handling and
+  restart gateway after any manual conductor recreation, or worker traffic returns 502.

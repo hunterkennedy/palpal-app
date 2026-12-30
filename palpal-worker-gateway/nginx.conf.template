@@ -16,6 +16,7 @@ server {
     server_tokens off;
     # Small default; only the UUID /complete endpoint accepts a large body.
     client_max_body_size 1m;
+    add_header Cache-Control "private, no-store" always;
 
     access_log off;
 
@@ -25,6 +26,7 @@ server {
 
     location = /health {
         add_header Content-Type text/plain;
+        add_header Cache-Control "private, no-store" always;
         return 200 "ok\n";
     }
 
@@ -40,6 +42,7 @@ server {
         proxy_set_header Content-Type $http_content_type;
         proxy_set_header Cookie "";
         proxy_set_header Authorization "";
+        proxy_set_header Proxy-Authorization "";
         proxy_connect_timeout 5s;
         proxy_read_timeout 180s;
         proxy_send_timeout 180s;
@@ -57,6 +60,7 @@ server {
         proxy_set_header Content-Type $http_content_type;
         proxy_set_header Cookie "";
         proxy_set_header Authorization "";
+        proxy_set_header Proxy-Authorization "";
         proxy_connect_timeout 5s;
         proxy_read_timeout 180s;
         proxy_send_timeout 180s;
@@ -64,6 +68,9 @@ server {
 
     location ~ "^/api/worker/jobs/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/complete$" {
         client_max_body_size 65m;
+        # Stream large uploads instead of buffering 65 MiB per request in tmpfs/RAM
+        # before conductor has verified the X-API-Key.
+        proxy_request_buffering off;
         if ($http_x_api_key = "") {
             return 401;
         }
@@ -75,6 +82,7 @@ server {
         proxy_set_header Content-Type $http_content_type;
         proxy_set_header Cookie "";
         proxy_set_header Authorization "";
+        proxy_set_header Proxy-Authorization "";
         proxy_connect_timeout 5s;
         proxy_read_timeout 180s;
         proxy_send_timeout 180s;
