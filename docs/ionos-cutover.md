@@ -1,7 +1,7 @@
 # IONOS Production Cutover: Quadlet + Podman Secrets + Full Rotation
 
-Status: **in progress** — release `3.4.1` built/pushed 2026-12-30; host cutover not yet executed.
-Target release: **`3.4.1`** (production currently runs `3.3.5`).
+Status: **in progress** — release `3.4.2` built/pushed 2026-12-30; host cutover in progress (3.4.2 fixes legacy B2 segments + strips stored discover icons).
+Target release: **`3.4.2`** (production currently runs `3.3.5`).
 Last updated: 2026-12-30.
 
 This file records everything needed to execute the cutover in a fresh session without
@@ -34,7 +34,7 @@ re-discovering the host. Do **not** write secret values into this file.
     `CONDUCTOR_ADMIN_KEY`, plus legacy `B2_ENDPOINT_URL`, `B2_KEY_ID`, `B2_APP_KEY`,
     `B2_BUCKET` (used only until one-time transcript migration is verified, then removed)
 - Deployment helper: `/home/palpal/update-palpal.sh <tag>` (run as `palpal` via
-  `sudo -u palpal -H /home/palpal/update-palpal.sh 3.4.1`). It:
+  `sudo -u palpal -H /home/palpal/update-palpal.sh 3.4.2`). It:
   - refuses non-palpal user; uses flock; saves rollback image tags; runs B2 backup via
     `sudo -n /usr/local/sbin/palpal-backup.sh`; pulls exact frontend/conductor GHCR tag;
     rewrites Quadlet `Image=` lines; restarts conductor then frontend; waits healthy
@@ -110,7 +110,7 @@ re-discovering the host. Do **not** write secret values into this file.
 - Local dev machine (`/home/hunter/Projects/palpal-app`):
   - **Not logged into GHCR** (`podman login --get-login ghcr.io` fails); `gh` token lacks
     `write:packages`. Run `podman login ghcr.io` before building/pushing.
-  - Build/push: `scripts/build-push.sh 3.4.1` (refuses dirty tree; pushes version tags only;
+  - Build/push: `scripts/build-push.sh 3.4.2` (refuses dirty tree; pushes version tags only;
     no `latest`; rollback tags preserved by update script).
   - Local stack/verify commands exist (`docker-compose.yml`, `scripts/check-csp.sh`,
     `scripts/backup-crypt.mjs`, etc.); production host does NOT use Compose.
@@ -124,7 +124,7 @@ re-discovering the host. Do **not** write secret values into this file.
    in Quadlet `Environment=` lines or small non-secret env files.
    Delete secret values from `/opt/palpal/podman/env/*.env` after migration.
 3. **Rotate everything in the cutover window** (backup already fixed).
-4. **Target image tag: `3.4.1`**.
+4. **Target image tag: `3.4.2`**.
 5. **Keep restic/B2 backup on host** (already encrypted/offsite); rotate the separate restic
    backup key/password as planned. The app raw-transcript B2 bucket/key is retired after the
    one-time migration to Postgres — do not create a new app transcript key. Root system backup
@@ -263,7 +263,7 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
 - [ ] Confirm maintenance window & go-ahead; pause pipeline via admin (`/admin/scheduler/pause`)
       and wait for current blurb job to finish before cutover.
 - [ ] On local dev machine: `podman login ghcr.io` (currently not logged in; need push rights),
-      build/push tag **3.4.1**: `scripts/build-push.sh 3.4.1` (clean tree).
+      build/push tag **3.4.2**: `scripts/build-push.sh 3.4.2` (clean tree).
 - [ ] Decide new admin password (user supplies, or authorize assistant to generate and show
       once via secure terminal/root-only file; only scrypt hash stored).
 - [ ] Decide new restic password (user supplies/stores in password manager, or authorize
@@ -287,7 +287,7 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
 ## 7. Cutover sequence (for next session)
 
 1. Fresh restic snapshot + verify restore capability; pause pipeline processing.
-2. Build/push images `3.4.1` from local clean repo.
+2. Build/push images `3.4.2` from local clean repo.
 3. On IONOS: generate app secrets (DB owner/app passwords, `CONDUCTOR_ADMIN_KEY`,
    `BLURB_API_KEY`, `JWT_SECRET`, admin scrypt hash from new password,
    `SOURCE_URL_ENCRYPTION_KEY`). Do not print values in logs/chat.
@@ -306,9 +306,9 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
    changes.
 6. Bring up the new topology in this order (do **not** switch cloudflared yet):
    1. Recreate Postgres on `palpal-data.network` with the pinned image/caps; wait healthy.
-   2. Restart/recreate conductor on data+web with image `3.4.1` and new secrets; watch logs for
+   2. Restart/recreate conductor on data+web with image `3.4.2` and new secrets; watch logs for
       migrations 050–056 and URL backfill marker (allow up to 900s; monitor memory).
-   3. Restart frontend on `palpal-web.network` with image `3.4.1`; wait healthy.
+   3. Restart frontend on `palpal-web.network` with image `3.4.2`; wait healthy.
    4. Start `palpal-worker-gateway` on `palpal-web.network`; verify local health and gateway
       behavior on `127.0.0.1:8002` (401 no/wrong key, 200/204 valid key, 404 blocked, 405 PUT).
    Only then update/validate/restart cloudflared to route `/api/worker/*` to `127.0.0.1:8002`;
@@ -355,7 +355,7 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
   tool); back it up offline.
 - Old frontend config contains plaintext `ADMIN_PASSWORD` and `BLURB_API_KEY` until cutover;
   remove during migration.
-- Production images still 3.3.5 until cutover; new image tag `3.4.1` is built/pushed.
+- Production images still 3.3.5 until cutover; new image tag `3.4.2` is built/pushed.
 - After cutover, ensure `/opt/palpal/podman/env` only contains non-secret config.
 - Worker gateway resolves conductor once at nginx startup; keep `PartOf`/restart handling and
   restart gateway after any manual conductor recreation, or worker traffic returns 502.

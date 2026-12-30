@@ -153,7 +153,7 @@ Migration procedure for schema changes:
 
 ### Raw transcript storage
 
-Raw Whisper transcripts are compacted into an ordered word stream (`word`, `start`, `end` timestamps plus language), gzip-compressed and stored in `episode_transcripts` in Postgres (migration `056_episode_transcripts.sql`). Search/display still use `transcript_chunks`; re-chunking and duplicate merges now read/write `episode_transcripts`, and database backups cover raw transcripts without any external B2 transcript bucket or credentials. `jobs.result` stores only small job metadata (the huge `transcript` field is stripped before persistence).
+Raw Whisper transcripts are compacted into an ordered word stream (`word`, `start`, `end` timestamps plus language), gzip-compressed and stored in `episode_transcripts` in Postgres (migration `056_episode_transcripts.sql`). Search/display still use `transcript_chunks`; re-chunking and duplicate merges now read/write `episode_transcripts`, and database backups cover raw transcripts without any external B2 transcript bucket or credentials. `jobs.result` stores only small job metadata (the huge `transcript` and discover `icon` base64 payloads are stripped before persistence).
 
 To migrate an older deployment that still has raw transcripts in B2 and/or full `jobs.result` rows, deploy the new image while the old B2 env vars are still present, then run inside the conductor container:
 

@@ -236,13 +236,14 @@ async def worker_complete(
     # Persist URL-bearing fields encrypted, but hand the handler the plaintext
     # result it just posted (the stored copy is decrypted on read paths that
     # need it, e.g. source-rebind apply). Raw transcripts are stored compactly
-    # in episode_transcripts, so keep the huge `transcript` payload out of
-    # jobs.result. Results without URL/transcript fields keep the original JSON
-    # string rather than re-serializing them.
-    stripped_transcript = "transcript" in result
+    # in episode_transcripts, and discover icons are persisted on the podcast,
+    # so keep those huge payloads out of jobs.result. Results without URL/
+    # transcript/icon fields keep the original JSON string rather than
+    # re-serializing them.
+    stripped_payload = "transcript" in result or "icon" in result
     result_for_storage = (
-        {key: value for key, value in result.items() if key != "transcript"}
-        if stripped_transcript
+        {key: value for key, value in result.items() if key not in ("transcript", "icon")}
+        if stripped_payload
         else result
     )
     try:
@@ -251,7 +252,7 @@ async def worker_complete(
         )
     except RecursionError:
         raise HTTPException(status_code=400, detail="Worker result is too deeply nested") from None
-    if stored_result is result and not stripped_transcript:
+    if stored_result is result and not stripped_payload:
         stored_result_json = result_json
     else:
         try:

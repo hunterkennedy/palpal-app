@@ -752,7 +752,9 @@ async def test_worker_complete_encrypts_stored_result_but_hands_handler_plaintex
     assert "icon.png" not in stored_result_json
     stored_result = json.loads(stored_result_json)
     assert stored_result["entries"] == [{"video_id": "v1", "title": "ok"}]
-    assert source_urls.decrypt_job_result(job_id, stored_result) == result_body
+    assert "icon" not in stored_result
+    expected_stored = {key: value for key, value in result_body.items() if key != "icon"}
+    assert source_urls.decrypt_job_result(job_id, stored_result) == expected_stored
 
 
 @pytest.mark.asyncio
