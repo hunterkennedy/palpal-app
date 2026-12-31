@@ -10,6 +10,7 @@ import db
 import db_migrations
 import secret_files
 from activities import b2
+from tests.conftest import TEST_SOURCE_URL_ENCRYPTION_KEY
 
 
 def _clear_env(monkeypatch, names):
@@ -127,7 +128,7 @@ def test_config_validation_accepts_file_backed_secrets(tmp_path):
             _write_file(
                 tmp_path,
                 "source-url-key",
-                "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d\n",
+                f"{TEST_SOURCE_URL_ENCRYPTION_KEY}\n",
             )
         ),
         "B2_DISABLED_FILE": str(_write_file(tmp_path, "b2disabled", "true\n")),
@@ -148,7 +149,7 @@ def test_config_validation_rejects_file_errors_and_placeholders(tmp_path):
                 "postgresql://palpal_app:app-password@postgres:5432/palpal\n",
             )
         ),
-        "SOURCE_URL_ENCRYPTION_KEY": "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d",
+        "SOURCE_URL_ENCRYPTION_KEY": TEST_SOURCE_URL_ENCRYPTION_KEY,
         "B2_DISABLED": "true",
     }
     with pytest.raises(RuntimeError, match="CONDUCTOR_ADMIN_KEY"):
@@ -230,7 +231,7 @@ def test_config_validation_rejects_file_errors_and_placeholders(tmp_path):
         {
             "CONDUCTOR_ADMIN_KEY": "a" * 24,
             "BLURB_API_KEY": "b" * 24,
-            "SOURCE_URL_ENCRYPTION_KEY": "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d",
+            "SOURCE_URL_ENCRYPTION_KEY": TEST_SOURCE_URL_ENCRYPTION_KEY,
             "DATABASE_URL": "postgresql://palpal:realpassword@postgres:5432/palpal",
         }
     )

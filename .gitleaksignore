@@ -7,3 +7,4 @@
 fa432da02a92074eea4448eb61233278f70f5cc3:DEPLOY.md:generic-api-key:125
 4d91fcbc96a09aa7b9681e66025242e0c961ba28:palpal-frontend/README.md:curl-auth-header:120
 4d91fcbc96a09aa7b9681e66025242e0c961ba28:palpal-frontend/README.md:curl-auth-header:150
+8391e923fd0422eb2538e279e7a5561c8ef14cf3:palpal-conductor/tests/test_secret_files.py:generic-api-key:233

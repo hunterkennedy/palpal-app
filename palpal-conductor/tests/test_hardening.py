@@ -8,6 +8,7 @@ import config
 import main
 import redaction
 import url_validation
+from tests.conftest import TEST_SOURCE_URL_ENCRYPTION_KEY
 from tests.fakes import FakePool
 
 
@@ -16,7 +17,7 @@ def test_startup_config_rejects_placeholders_and_weak_secrets():
         "DATABASE_URL": "postgresql://palpal:realpassword123@localhost:5432/palpal",
         "CONDUCTOR_ADMIN_KEY": "a" * 20,
         "BLURB_API_KEY": "b" * 20,
-        "SOURCE_URL_ENCRYPTION_KEY": "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d",
+        "SOURCE_URL_ENCRYPTION_KEY": TEST_SOURCE_URL_ENCRYPTION_KEY,
         "B2_DISABLED": "true",
     }
     config.validate_startup_config(base)

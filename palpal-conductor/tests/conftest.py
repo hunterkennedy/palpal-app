@@ -9,7 +9,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 # Fixed CI/test-only AES-256-GCM key (64 hex chars = 32 random bytes).
-TEST_SOURCE_URL_ENCRYPTION_KEY = "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d"
+TEST_SOURCE_URL_ENCRYPTION_KEY = (
+    "8f8ca92fdc3ca3e249c03cce9bf0a030afbe071f75906c28d9700afb40b6142d"  # gitleaks:allow
+)
 
 
 @pytest.fixture(autouse=True)
