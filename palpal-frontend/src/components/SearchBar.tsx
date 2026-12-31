@@ -214,35 +214,26 @@ export default function SearchBar({
     <div className={`relative z-50 ${className}`}>
 
       {/* ── Desktop filter row ── */}
-      <div className="hidden md:flex items-center justify-end gap-3 mb-5 max-w-4xl mx-auto">
-        <div
-          className="flex items-center gap-1 px-2 py-1.5 rounded-2xl"
-          style={{
-            background: 'var(--surface-secondary)',
-            border: '1px solid var(--border-secondary)',
-          }}
-        >
-          <DateRangeFilter
-            dateRange={dateRange}
-            onDateRangeChange={onDateRangeChange}
-            onCustomDateChange={handleCustomDateChange}
-            customStartDate={customStartDate}
-            customEndDate={customEndDate}
-          />
-          <div className="w-px h-4 mx-1 flex-shrink-0" style={{ background: 'rgba(255,255,255,0.1)' }} />
-          <GroupByFilter
-            groupBy={groupBy}
-            onGroupByChange={onGroupByChange}
-          />
-        </div>
+      <div className="hidden md:flex items-center gap-2 mb-4 max-w-6xl mx-auto">
+        <DateRangeFilter
+          dateRange={dateRange}
+          onDateRangeChange={onDateRangeChange}
+          onCustomDateChange={handleCustomDateChange}
+          customStartDate={customStartDate}
+          customEndDate={customEndDate}
+        />
+        <GroupByFilter
+          groupBy={groupBy}
+          onGroupByChange={onGroupByChange}
+        />
       </div>
 
       {/* ── Mobile filter button ── */}
-      <div className="md:hidden mb-4 max-w-4xl mx-auto">
+      <div className="md:hidden mb-4 max-w-6xl mx-auto">
         <button
           type="button"
           onClick={openFilterModal}
-          className="relative w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-sm font-medium transition-all duration-200 min-h-11"
+          className="relative w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-medium transition-all duration-200 min-h-11"
           style={{
             background: hasActiveFilters
               ? 'rgba(255,140,66,0.08)'
@@ -265,7 +256,7 @@ export default function SearchBar({
       </div>
 
       {/* ── Search capsule + podcast dropdown wrapper ── */}
-      <div className="relative max-w-4xl mx-auto" ref={podcastDropdownRef}>
+      <div className="relative max-w-6xl mx-auto" ref={podcastDropdownRef}>
         <form role="search" onSubmit={handleSearchSubmit}>
           <div
             className="search-bar-enhanced flex items-center rounded-[28px] overflow-hidden"
@@ -468,7 +459,7 @@ export default function SearchBar({
       {/* Recent searches (local to this browser) */}
       {searchQuery === '' && recentSearches.length > 0 && (
         <div
-          className="mt-3 max-w-4xl mx-auto flex flex-wrap items-center justify-center gap-2 text-sm"
+          className="mt-3 max-w-6xl mx-auto flex flex-wrap items-center justify-center gap-2 text-sm"
           aria-label="Recent searches"
           role="group"
         >

@@ -136,6 +136,12 @@ test('public shell has landmarks, skip link, and keyboard shortcuts', async ({ p
   await page.keyboard.press('/');
   await expect(input).toBeFocused();
 
+  // Typing switches into the compact results header; focus must stay in the input.
+  await page.keyboard.type('cats');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('cats');
+  await input.fill('');
+
   await page.getByText('Search every word of your favorite podcasts').click();
   await expect(input).not.toBeFocused();
   await page.keyboard.press('?');

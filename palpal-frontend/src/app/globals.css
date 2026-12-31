@@ -203,6 +203,30 @@ code {
   @apply flex-grow container mx-auto px-4 py-12 max-w-4xl;
 }
 
+/* Search page gets a wider desktop canvas than the content pages. */
+.content-container.search-page-content {
+  max-width: 72rem;
+}
+
+/* Search page layout: compact when results are active, roomier hero when empty */
+.search-content-compact {
+  padding-top: 1.25rem;
+  padding-bottom: 2.5rem;
+}
+
+@media (min-width: 640px) {
+  .search-content-compact {
+    padding-top: 1.75rem;
+  }
+}
+
+@media (min-width: 768px) {
+  .search-content-home {
+    padding-top: 1.5rem;
+    padding-bottom: 2rem;
+  }
+}
+
 .section-container {
   @apply space-y-8;
 }

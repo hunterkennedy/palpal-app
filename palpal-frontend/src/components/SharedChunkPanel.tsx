@@ -54,7 +54,7 @@ export default function SharedChunkPanel({ chunkId }: { chunkId: string }) {
   return (
     <section
       aria-labelledby="shared-moment-heading"
-      className="card-elevated mb-6 max-w-4xl mx-auto"
+      className="card-elevated mb-6 max-w-6xl mx-auto"
     >
       <div className="flex items-center gap-2 mb-3" style={{ color: 'var(--accent-primary)' }}>
         <Share2 className="w-4 h-4" aria-hidden="true" />

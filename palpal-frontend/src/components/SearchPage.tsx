@@ -883,8 +883,55 @@ export default function SearchPage() {
   }, []);
 
   const showResults = Boolean(searchQuery.trim() || submittedQuery);
+  const compactHeader = showResults;
   const isPodcastScoped = selectedPodcasts.length > 0 && selectedPodcasts.length !== enabledPodcastIds.length;
   const hasActiveFilters = isPodcastScoped || dateRange !== 'all' || groupBy !== 'none';
+
+  const renderLogo = (sizeClasses: string) => (
+    <button
+      type="button"
+      onClick={handleLogoReset}
+      className="relative group cursor-pointer rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--bg-page)]"
+      aria-label="Reset search and go home"
+    >
+      <Image
+        src="/title.png"
+        alt="palpal"
+        width={160}
+        height={160}
+        priority
+        className={`${sizeClasses} w-auto drop-shadow-2xl`}
+      />
+    </button>
+  );
+
+  const searchBarElement = (
+    <SearchBar
+      searchQuery={searchQuery}
+      onSearchChange={handleSearchChange}
+      onSearchClear={handleSearchClear}
+      onSearchFocus={handleSearchFocus}
+      onSearchBlur={handleSearchBlur}
+      onSearch={handleImmediateSearch}
+      placeholder={getSearchPlaceholder()}
+      className={compactHeader ? 'mb-0' : 'mb-6'}
+      podcasts={podcasts}
+      selectedPodcasts={selectedPodcasts}
+      onPodcastSelectionChange={handlePodcastSelectionChange}
+      dateRange={dateRange}
+      onDateRangeChange={handleDateRangeChange}
+      customStartDate={customStartDate}
+      customEndDate={customEndDate}
+      onCustomDateChange={handleCustomDateChange}
+      groupBy={groupBy}
+      onGroupByChange={handleGroupByChange}
+      recentSearches={recentSearches}
+      onSelectRecentSearch={handleImmediateSearch}
+      onRemoveRecentSearch={(query) => setRecentSearches(removeRecentSearch(query))}
+      onClearRecentSearches={() => setRecentSearches(clearRecentSearches())}
+      inputRef={searchInputRef}
+    />
+  );
 
   return (
     <div className="page-container">
@@ -892,35 +939,27 @@ export default function SearchPage() {
       <Navbar currentPage="search" />
 
       {/* Main Content */}
-      <main id="main-content" tabIndex={-1} className="content-container">
-        <header className="text-center mb-8">
-          <h1 className="sr-only">Search podcast transcripts</h1>
-          <div className="mb-6 flex justify-center">
-            <button
-              type="button"
-              onClick={handleLogoReset}
-              className="relative group cursor-pointer rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--bg-page)]"
-              aria-label="Reset search and go home"
-            >
-              <Image
-                src="/title.png"
-                alt="palpal"
-                width={160}
-                height={160}
-                priority
-                className="h-20 sm:h-24 md:h-28 drop-shadow-2xl"
-                style={{ width: 'auto', height: 'auto' }}
-              />
-            </button>
-          </div>
-          {!searchQuery && (
-            <p className="text-lg max-w-xl mx-auto font-medium leading-relaxed mb-8">
-              Search every word of your favorite podcasts
-            </p>
-          )}
-        </header>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className={`content-container search-page-content ${compactHeader ? 'search-content-compact' : 'search-content-home'}`}
+      >
+        <h1 className="sr-only">Search podcast transcripts</h1>
 
-        <div className="max-w-4xl mx-auto">
+        {!compactHeader && (
+          <header className="text-center mb-6">
+            <div className="flex justify-center mb-4">
+              {renderLogo('h-24 sm:h-32 md:h-36')}
+            </div>
+            {!searchQuery && (
+              <p className="text-lg max-w-xl mx-auto font-medium leading-relaxed mb-4">
+                Search every word of your favorite podcasts
+              </p>
+            )}
+          </header>
+        )}
+
+        <div className="w-full max-w-6xl mx-auto">
           {sharedChunkId && !hasSearched && (
             <SharedChunkPanel chunkId={sharedChunkId} />
           )}
@@ -946,32 +985,16 @@ export default function SearchPage() {
             </div>
           )}
 
-          {/* Search Bar with integrated filters and podcast selector */}
-          <SearchBar
-            searchQuery={searchQuery}
-            onSearchChange={handleSearchChange}
-            onSearchClear={handleSearchClear}
-            onSearchFocus={handleSearchFocus}
-            onSearchBlur={handleSearchBlur}
-            onSearch={handleImmediateSearch}
-            placeholder={getSearchPlaceholder()}
-            className="mb-6"
-            podcasts={podcasts}
-            selectedPodcasts={selectedPodcasts}
-            onPodcastSelectionChange={handlePodcastSelectionChange}
-            dateRange={dateRange}
-            onDateRangeChange={handleDateRangeChange}
-            customStartDate={customStartDate}
-            customEndDate={customEndDate}
-            onCustomDateChange={handleCustomDateChange}
-            groupBy={groupBy}
-            onGroupByChange={handleGroupByChange}
-            recentSearches={recentSearches}
-            onSelectRecentSearch={handleImmediateSearch}
-            onRemoveRecentSearch={(query) => setRecentSearches(removeRecentSearch(query))}
-            onClearRecentSearches={() => setRecentSearches(clearRecentSearches())}
-            inputRef={searchInputRef}
-          />
+          {/* Keep the search bar mounted in the same tree position so switching
+              to/from compact results mode never steals focus from the input. */}
+          <div className={compactHeader ? 'flex flex-col md:flex-row md:items-center gap-3 md:gap-6 mb-5' : ''}>
+            <div className={compactHeader ? 'flex justify-center md:justify-start md:flex-shrink-0' : 'hidden'}>
+              {compactHeader ? renderLogo('h-16 md:h-20 lg:h-24') : null}
+            </div>
+            <div className={compactHeader ? 'flex-1 min-w-0' : ''}>
+              {searchBarElement}
+            </div>
+          </div>
 
           <div className={`transition-opacity duration-200 ${!showResults ? 'hidden' : ''}`}>
             <SearchResults

@@ -67,13 +67,13 @@ export default function GroupByFilter({
         aria-expanded={isOpen}
         aria-controls={panelId}
         onClick={() => setIsOpen(open => !open)}
-        className={`filter-trigger flex items-center gap-2 px-3 py-2 rounded-lg w-40 h-10 ${groupBy !== 'none' ? 'is-active' : ''}`}
+        className={`filter-trigger flex items-center gap-2 px-3.5 py-2 rounded-xl min-w-[11rem] h-10 ${groupBy !== 'none' ? 'is-active' : ''}`}
       >
         <div className="flex items-center justify-start w-4 h-4 flex-shrink-0">
           <CurrentIcon className="w-4 h-4" aria-hidden="true" />
         </div>
 
-        <span className="text-sm font-medium truncate flex-1 text-left min-w-0">{currentGroupBy?.label}</span>
+        <span className="text-sm font-medium whitespace-nowrap flex-1 text-left">{currentGroupBy?.label}</span>
 
         <ChevronDown
           className={`w-4 h-4 transition-transform duration-200 flex-shrink-0 ${isOpen ? 'rotate-180' : ''}`}
@@ -82,7 +82,7 @@ export default function GroupByFilter({
       </button>
 
       {isOpen && (
-        <div id={panelId} className="filter-dropdown absolute top-full mt-1 right-0 w-44 rounded-lg z-[99999]">
+        <div id={panelId} className="filter-dropdown absolute top-full mt-1 left-0 w-52 rounded-xl z-[99999]">
           <div className="p-1.5" role="group" aria-label="Grouping options">
             {groupByOptions.map((option) => (
               <button
@@ -93,7 +93,7 @@ export default function GroupByFilter({
                   onGroupByChange(option.value);
                   closeMenu(true);
                 }}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm ${
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm ${
                   groupBy === option.value ? 'filter-option-selected' : 'filter-option'
                 }`}
               >
