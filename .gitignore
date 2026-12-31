@@ -58,6 +58,7 @@ venv/
 # local docs
 DBBACKUP.md
 DEPLOY.md
+docs/cutover-brag-sheet.md
 
 # misc
 .DS_Store
