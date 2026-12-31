@@ -34,6 +34,22 @@ export function useFocusTrap<T extends HTMLElement = HTMLElement>(
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
+    // Hide background siblings from assistive tech while the dialog is open.
+    // Portaled dialogs are direct children of <body>, so every other top-level
+    // child can be made inert without affecting the dialog itself.
+    const inerted: HTMLElement[] = [];
+    const containerTopLevel = Array.from(document.body.children).find(
+      (child): child is HTMLElement => child.contains(container),
+    );
+    if (containerTopLevel) {
+      for (const child of Array.from(document.body.children)) {
+        if (child === containerTopLevel || !(child instanceof HTMLElement)) continue;
+        if (child.inert) continue;
+        child.inert = true;
+        inerted.push(child);
+      }
+    }
+
     const focusables = () =>
       container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
     (focusables()[0] ?? container).focus();
@@ -71,8 +87,13 @@ export function useFocusTrap<T extends HTMLElement = HTMLElement>(
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
+      for (const element of inerted) element.inert = false;
       document.body.style.overflow = previousOverflow;
-      previouslyFocused?.focus?.();
+      if (previouslyFocused?.isConnected) {
+        previouslyFocused.focus?.();
+      } else {
+        document.getElementById('main-content')?.focus?.();
+      }
     };
   }, [active]);
 

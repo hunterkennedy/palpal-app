@@ -1,7 +1,10 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import ErrorBoundary from "@/components/ErrorBoundary";
+import OfflineBanner from "@/components/OfflineBanner";
+import RouteAnnouncer from "@/components/RouteAnnouncer";
+import SkipLink from "@/components/SkipLink";
 import { Suspense } from "react";
 
 const inter = Inter({
@@ -9,12 +12,38 @@ const inter = Inter({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
   display: "swap",
-  preload: false,
+  preload: true,
 });
 
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://palpal.app";
+
 export const metadata: Metadata = {
-  title: "palpal - The Podcast Search Engine",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: "palpal - The Podcast Search Engine",
+    template: "%s - palpal",
+  },
   description: "Search every word of your favorite podcasts",
+  applicationName: "palpal",
+  openGraph: {
+    type: "website",
+    siteName: "palpal",
+    title: "palpal - The Podcast Search Engine",
+    description: "Search every word of your favorite podcasts",
+    url: "/",
+  },
+  twitter: {
+    card: "summary",
+    title: "palpal - The Podcast Search Engine",
+    description: "Search every word of your favorite podcasts",
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  colorScheme: "dark",
+  themeColor: "#1c1b1a",
 };
 
 // Nonce-based CSP requires per-request rendering so Next can attach the
@@ -32,6 +61,9 @@ export default async function RootLayout({
         className={`${inter.variable} antialiased`}
         suppressHydrationWarning
       >
+        <SkipLink />
+        <RouteAnnouncer />
+        <OfflineBanner />
         <ErrorBoundary>
           <Suspense
             fallback={

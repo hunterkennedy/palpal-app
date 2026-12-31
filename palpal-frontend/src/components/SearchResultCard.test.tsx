@@ -166,6 +166,34 @@ describe('SearchResultCard', () => {
     });
   });
 
+  it('shows visible feedback after copying a quote and sharing', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    render(
+      <SearchResultCard
+        hit={baseHit}
+        groupKey="g"
+        index={0}
+        isSaved={false}
+        onSaveToggle={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Copy quote from “Episode One”' }));
+    expect(screen.getByText('Copied!')).not.toHaveClass('invisible');
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining('A plain transcript chunk about podcasts.'),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Copy link to “Episode One” at 1:05' }));
+    expect(screen.getByText('Link copied!')).not.toHaveClass('invisible');
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining('/?chunk='));
+  });
+
   it('shows a retry path when context loading fails', async () => {
     vi.stubGlobal(
       'fetch',

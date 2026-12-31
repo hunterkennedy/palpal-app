@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { X, Check, RotateCcw } from 'lucide-react';
 import { DateRange } from './SearchFilters';
 import { GroupByOption } from './GroupByFilter';
 import { PodcastConfig } from '@/types/podcast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { validateCustomDateRange } from '@/lib/dateRange';
 
 interface FilterModalProps {
   isOpen: boolean;
@@ -49,7 +50,12 @@ export default function FilterModal({
   const [showCustomDateInputs, setShowCustomDateInputs] = useState(false);
   const [localCustomStartDate, setLocalCustomStartDate] = useState(customStartDate);
   const [localCustomEndDate, setLocalCustomEndDate] = useState(customEndDate);
+  const [customDateError, setCustomDateError] = useState<string | null>(null);
   const titleId = React.useId();
+  const startDateId = React.useId();
+  const endDateId = React.useId();
+  const dateErrorId = React.useId();
+  const startDateRef = useRef<HTMLInputElement>(null);
   const dialogRef = useFocusTrap<HTMLDivElement>(isOpen, onClose);
 
   // Update local state when props change / modal opens
@@ -61,9 +67,18 @@ export default function FilterModal({
     setLocalCustomStartDate(customStartDate);
     setLocalCustomEndDate(customEndDate);
     setShowCustomDateInputs(dateRange === 'custom');
+    setCustomDateError(null);
   }, [isOpen, selectedPodcasts, dateRange, groupBy, customStartDate, customEndDate]);
 
   const handleApply = () => {
+    if (localDateRange === 'custom') {
+      const error = validateCustomDateRange(localCustomStartDate, localCustomEndDate);
+      if (error) {
+        setCustomDateError(error);
+        startDateRef.current?.focus();
+        return;
+      }
+    }
     onApplyFilters({
       selectedPodcasts: localSelectedPodcasts,
       dateRange: localDateRange,
@@ -82,6 +97,7 @@ export default function FilterModal({
     setShowCustomDateInputs(false);
     setLocalCustomStartDate('');
     setLocalCustomEndDate('');
+    setCustomDateError(null);
   };
 
   const togglePodcast = (podcastId: string) => {
@@ -99,6 +115,7 @@ export default function FilterModal({
 
   const handleDateRangeChange = (range: DateRange) => {
     setLocalDateRange(range);
+    setCustomDateError(null);
     if (range === 'custom') {
       setShowCustomDateInputs(true);
     } else {
@@ -143,7 +160,7 @@ export default function FilterModal({
           <button
             type="button"
             onClick={onClose}
-            className="modal-close-btn"
+            className="modal-close-btn min-w-11 min-h-11 flex items-center justify-center"
             aria-label="Close filters"
           >
             <X className="w-5 h-5" />
@@ -174,7 +191,7 @@ export default function FilterModal({
                       type="checkbox"
                       checked={localSelectedPodcasts.includes(podcast.id)}
                       onChange={() => togglePodcast(podcast.id)}
-                      className="w-4 h-4 text-orange-500 rounded border-gray-600 bg-gray-700 focus:ring-orange-500"
+                      className="accent-checkbox w-4 h-4 rounded border-gray-600 bg-gray-700"
                     />
                     <span className="text-sm leading-relaxed">{podcast.displayName}</span>
                   </label>
@@ -203,7 +220,7 @@ export default function FilterModal({
                       name="dateRange"
                       checked={localDateRange === option.value}
                       onChange={() => handleDateRangeChange(option.value)}
-                      className="w-4 h-4 text-orange-500 focus:ring-orange-500"
+                      className="accent-checkbox w-4 h-4"
                     />
                     <span className="text-sm leading-relaxed">{option.label}</span>
                   </label>
@@ -215,34 +232,47 @@ export default function FilterModal({
                 <div className="mt-4 pt-4 border-t" style={{ borderColor: 'rgba(255, 255, 255, 0.1)' }}>
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-xs mb-1" style={{ color: 'var(--text-muted)' }}>Start Date</label>
+                      <label htmlFor={startDateId} className="block text-xs mb-1" style={{ color: 'var(--text-muted)' }}>Start Date</label>
                       <input
+                        ref={startDateRef}
+                        id={startDateId}
                         type="date"
                         value={localCustomStartDate}
-                        onChange={(e) => setLocalCustomStartDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500"
+                        max={localCustomEndDate || undefined}
+                        aria-invalid={Boolean(customDateError)}
+                        aria-describedby={customDateError ? dateErrorId : undefined}
+                        onChange={(e) => { setLocalCustomStartDate(e.target.value); setCustomDateError(null); }}
+                        className="w-full px-3 py-2 rounded-lg border text-sm transition-colors"
                         style={{
                           background: 'rgba(255, 255, 255, 0.05)',
-                          borderColor: 'rgba(255, 255, 255, 0.2)',
+                          borderColor: customDateError ? 'var(--error)' : 'rgba(255, 255, 255, 0.2)',
                           color: 'var(--text-secondary)'
                         }}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs mb-1" style={{ color: 'var(--text-muted)' }}>End Date</label>
+                      <label htmlFor={endDateId} className="block text-xs mb-1" style={{ color: 'var(--text-muted)' }}>End Date</label>
                       <input
+                        id={endDateId}
                         type="date"
                         value={localCustomEndDate}
-                        onChange={(e) => setLocalCustomEndDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500"
+                        min={localCustomStartDate || undefined}
+                        aria-invalid={Boolean(customDateError)}
+                        aria-describedby={customDateError ? dateErrorId : undefined}
+                        onChange={(e) => { setLocalCustomEndDate(e.target.value); setCustomDateError(null); }}
+                        className="w-full px-3 py-2 rounded-lg border text-sm transition-colors"
                         style={{
                           background: 'rgba(255, 255, 255, 0.05)',
-                          borderColor: 'rgba(255, 255, 255, 0.2)',
+                          borderColor: customDateError ? 'var(--error)' : 'rgba(255, 255, 255, 0.2)',
                           color: 'var(--text-secondary)'
                         }}
                       />
                     </div>
-
+                    {customDateError && (
+                      <p id={dateErrorId} role="alert" className="text-xs" style={{ color: 'var(--error)' }}>
+                        {customDateError}
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
@@ -266,7 +296,7 @@ export default function FilterModal({
                       name="groupBy"
                       checked={localGroupBy === option.value}
                       onChange={() => setLocalGroupBy(option.value)}
-                      className="w-4 h-4 text-orange-500 focus:ring-orange-500"
+                      className="accent-checkbox w-4 h-4"
                     />
                     <span className="text-sm leading-relaxed">{option.label}</span>
                   </label>

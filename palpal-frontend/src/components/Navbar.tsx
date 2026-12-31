@@ -16,19 +16,19 @@ export default function Navbar({ currentPage }: NavbarProps) {
   return (
     <div className="flex items-center justify-center px-4 mt-6 mb-0 max-w-6xl mx-auto">
       {/* Navigation */}
-      <nav className="flex items-center gap-1 md:gap-3">
+      <nav aria-label="Primary" className="flex items-center gap-1 md:gap-3">
         {/* Desktop Layout */}
         <div className="hidden md:flex items-center gap-3">
           <Link href="/" aria-current={currentPage === 'search' ? 'page' : undefined} className={`${getButtonClasses('search')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
-            <Search className="w-4 h-4 mr-2" />
+            <Search className="w-4 h-4 mr-2" aria-hidden="true" />
             Search
           </Link>
           <Link href="/saved" aria-current={currentPage === 'saved' ? 'page' : undefined} className={`${getButtonClasses('saved')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
-            <Heart className="w-4 h-4 mr-2" />
+            <Heart className="w-4 h-4 mr-2" aria-hidden="true" />
             Saved
           </Link>
           <Link href="/about" aria-current={currentPage === 'about' ? 'page' : undefined} className={`${getButtonClasses('about')} nav-pill px-6 py-3 transition-all duration-300 shadow-lg`}>
-            <Info className="w-4 h-4 mr-2" />
+            <Info className="w-4 h-4 mr-2" aria-hidden="true" />
             About
           </Link>
           <a
@@ -36,32 +36,32 @@ export default function Navbar({ currentPage }: NavbarProps) {
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 btn-secondary nav-pill px-6 py-3 transition-all duration-300 shadow-lg"
-            aria-label="Support on Ko-fi"
+            aria-label="Support on Ko-fi (opens in a new tab)"
           >
-            <Image src="/kofi_symbol.png" alt="Ko-fi" width={321} height={258} className="h-4 w-auto mr-2" />
+            <Image src="/kofi_symbol.png" alt="" width={321} height={258} className="h-4 w-auto mr-2" />
             Ko-fi
           </a>
         </div>
 
         {/* Mobile Layout - Icon Only */}
         <div className="md:hidden flex items-center gap-1">
-          <Link href="/" aria-current={currentPage === 'search' ? 'page' : undefined} className={`${getButtonClasses('search')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Search">
-            <Search className="w-4 h-4" />
+          <Link href="/" aria-current={currentPage === 'search' ? 'page' : undefined} className={`${getButtonClasses('search')} nav-pill min-h-11 min-w-11 justify-center px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Search">
+            <Search className="w-4 h-4" aria-hidden="true" />
           </Link>
-          <Link href="/saved" aria-current={currentPage === 'saved' ? 'page' : undefined} className={`${getButtonClasses('saved')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Saved">
-            <Heart className="w-4 h-4" />
+          <Link href="/saved" aria-current={currentPage === 'saved' ? 'page' : undefined} className={`${getButtonClasses('saved')} nav-pill min-h-11 min-w-11 justify-center px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="Saved">
+            <Heart className="w-4 h-4" aria-hidden="true" />
           </Link>
-          <Link href="/about" aria-current={currentPage === 'about' ? 'page' : undefined} className={`${getButtonClasses('about')} nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="About">
-            <Info className="w-4 h-4" />
+          <Link href="/about" aria-current={currentPage === 'about' ? 'page' : undefined} className={`${getButtonClasses('about')} nav-pill min-h-11 min-w-11 justify-center px-3 py-2.5 transition-all duration-300 shadow-lg`} aria-label="About">
+            <Info className="w-4 h-4" aria-hidden="true" />
           </Link>
           <a
             href="https://ko-fi.com/hunterkennedysoftware"
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-2 btn-secondary nav-pill px-3 py-2.5 transition-all duration-300 shadow-lg"
-            aria-label="Support on Ko-fi"
+            className="flex items-center gap-2 btn-secondary nav-pill min-h-11 min-w-11 justify-center px-3 py-2.5 transition-all duration-300 shadow-lg"
+            aria-label="Support on Ko-fi (opens in a new tab)"
           >
-            <Image src="/kofi_symbol.png" alt="Ko-fi" width={321} height={258} className="h-4 w-auto" />
+            <Image src="/kofi_symbol.png" alt="" width={321} height={258} className="h-4 w-auto" />
           </a>
         </div>
       </nav>

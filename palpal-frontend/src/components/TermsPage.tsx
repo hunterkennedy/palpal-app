@@ -1,11 +1,12 @@
 const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? 'contact@palpal.app';
+const LAST_UPDATED = 'December 28, 2026';
 
 export default function TermsPage() {
   return (
     <div className="max-w-3xl mx-auto py-8">
       <div className="mb-10">
         <h1 className="heading-primary">Terms of Service</h1>
-        <p className="text-body mt-2">Last updated: {new Date().toLocaleDateString()}</p>
+        <p className="text-body mt-2">Last updated: {LAST_UPDATED}</p>
       </div>
 
       <div className="section-card space-y-8">

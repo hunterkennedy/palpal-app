@@ -4,7 +4,7 @@ import PrivacyPage from '@/components/PrivacyPage';
 import Footer from '@/components/Footer';
 
 export const metadata: Metadata = {
-  title: "Privacy Policy - palpal",
+  title: "Privacy Policy",
   description: "Privacy Policy for palpal podcast search engine",
 };
 
@@ -13,9 +13,9 @@ export default function PrivacyPolicy() {
     <div className="page-container">
       <Navbar currentPage="privacy" />
 
-      <div className="content-container">
+      <main id="main-content" tabIndex={-1} className="content-container">
         <PrivacyPage />
-      </div>
+      </main>
 
       <Footer />
     </div>

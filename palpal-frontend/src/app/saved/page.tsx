@@ -4,7 +4,7 @@ import SavedPage from '@/components/SavedPage';
 import Footer from '@/components/Footer';
 
 export const metadata: Metadata = {
-  title: 'Saved - palpal',
+  title: 'Saved',
   description: 'Saved podcast chunks stored in your browser',
 };
 
@@ -13,9 +13,9 @@ export default function Saved() {
     <div className="page-container">
       <Navbar currentPage="saved" />
 
-      <div className="content-container">
+      <main id="main-content" tabIndex={-1} className="content-container">
         <SavedPage />
-      </div>
+      </main>
 
       <Footer />
     </div>

@@ -3,7 +3,7 @@ import { Suspense } from 'react';
 import SearchPage from '@/components/SearchPage';
 
 export const metadata: Metadata = {
-  title: "palpal - The Podcast Search Engine",
+  title: { absolute: "palpal - The Podcast Search Engine" },
   description: "Search every word of your favorite podcasts",
 };
 

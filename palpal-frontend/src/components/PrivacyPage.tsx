@@ -1,7 +1,7 @@
 import AnalyticsOptOutControl from '@/components/AnalyticsOptOutControl';
 
 const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? 'contact@palpal.app';
-const LAST_UPDATED = 'December 28, 2026';
+const LAST_UPDATED = 'December 31, 2026';
 
 export default function PrivacyPage() {
   return (
@@ -91,8 +91,9 @@ export default function PrivacyPage() {
         <section>
           <h2 className="section-title">Your Saved Content and Preferences</h2>
           <p className="section-text">
-            Your selected podcasts, saved clips, and analytics opt-out choice are
-            stored in your browser&apos;s local storage. This data never leaves your device and I have no access to it.
+            Your selected podcasts, recent searches, saved clips, and analytics opt-out choice are
+            stored in your browser&apos;s local storage. Recent searches can also be cleared from the search page.
+            This data never leaves your device and I have no access to it.
             You can clear it at any time through your browser settings.
           </p>
         </section>

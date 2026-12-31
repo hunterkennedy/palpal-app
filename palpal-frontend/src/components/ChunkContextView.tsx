@@ -29,17 +29,24 @@ export default function ChunkContextView({
       style={{ borderColor: 'var(--border-primary)' }}
       onClick={e => e.stopPropagation()}
     >
+      {isLoading && (
+        <span className="sr-only" role="status" aria-live="polite">
+          Loading episode context…
+        </span>
+      )}
+
       {hasMoreBefore && (
         <button
+          type="button"
           onClick={() => onLoadMore()}
           disabled={isLoading}
-          className="w-full flex items-center justify-center gap-2 py-2 mb-3 text-sm rounded-lg transition-colors disabled:opacity-50 hover:opacity-80"
+          className="w-full flex items-center justify-center gap-2 py-2 mb-3 min-h-11 text-sm rounded-lg transition-colors disabled:opacity-50 hover:opacity-80"
           style={{ color: 'var(--text-muted)' }}
         >
           {isLoading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <ChevronUp className="w-3.5 h-3.5" />
+            <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
           )}
           <span>Earlier in episode</span>
         </button>
@@ -72,10 +79,11 @@ export default function ChunkContextView({
                   href={getWatchUrl(chunk)!}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-shrink-0 flex items-center gap-1 text-xs mt-0.5 transition-opacity hover:opacity-80"
+                  className="flex-shrink-0 flex items-center gap-1 text-xs mt-0.5 min-h-11 px-1 -mx-1 transition-opacity hover:opacity-80"
                   style={{
-                    color: isPatreonSource(chunk) ? 'var(--accent-primary)' : '#ef4444',
+                    color: isPatreonSource(chunk) ? 'var(--accent-primary)' : 'var(--error)',
                   }}
+                  aria-label={`Watch “${chunk.episode_title}” at ${chunk.start_formatted} on ${isPatreonSource(chunk) ? 'Patreon' : 'YouTube'} (opens in a new tab)`}
                   onClick={() => {
                     trackOpen({
                       podcast_id: chunk.podcast_id,
@@ -85,8 +93,8 @@ export default function ChunkContextView({
                     });
                   }}
                 >
-                  <Play className="w-3 h-3" />
-                  <Clock className="w-3 h-3" />
+                  <Play className="w-3 h-3" aria-hidden="true" />
+                  <Clock className="w-3 h-3" aria-hidden="true" />
                   <span>{chunk.start_formatted}</span>
                 </a>
                 )}
@@ -98,15 +106,16 @@ export default function ChunkContextView({
 
       {hasMoreAfter && (
         <button
+          type="button"
           onClick={() => onLoadMore()}
           disabled={isLoading}
-          className="w-full flex items-center justify-center gap-2 py-2 mt-3 text-sm rounded-lg transition-colors disabled:opacity-50 hover:opacity-80"
+          className="w-full flex items-center justify-center gap-2 py-2 mt-3 min-h-11 text-sm rounded-lg transition-colors disabled:opacity-50 hover:opacity-80"
           style={{ color: 'var(--text-muted)' }}
         >
           {isLoading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <ChevronDown className="w-3.5 h-3.5" />
+            <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
           )}
           <span>Later in episode</span>
         </button>

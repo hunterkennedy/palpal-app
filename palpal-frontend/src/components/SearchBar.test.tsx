@@ -128,7 +128,7 @@ describe('SearchBar', () => {
     await user.click(chip);
     expect(screen.getByText('Search across everything')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Other Show/ }));
+    await user.click(screen.getByRole('option', { name: /Other Show/ }));
     expect(props.onPodcastSelectionChange).toHaveBeenCalledWith(['other']);
 
     await user.keyboard('{Escape}');

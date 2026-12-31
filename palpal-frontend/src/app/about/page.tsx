@@ -7,7 +7,7 @@ import Footer from '@/components/Footer';
 import { getWhatsNew } from '@/lib/conductor';
 
 export const metadata: Metadata = {
-  title: "About - palpal",
+  title: "About",
   description: "Learn about palpal, the podcast search engine",
 };
 
@@ -18,9 +18,9 @@ export default async function About() {
     <div className="page-container">
       <Navbar currentPage="about" />
 
-      <div className="content-container">
+      <main id="main-content" tabIndex={-1} className="content-container">
         <AboutPage entries={entries} />
-      </div>
+      </main>
 
       <Footer />
     </div>

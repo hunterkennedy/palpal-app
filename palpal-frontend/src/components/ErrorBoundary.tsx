@@ -45,14 +45,15 @@ class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div
+        <main
+          id="main-content"
           className="min-h-screen flex items-center justify-center p-6"
           style={{
             background:
               'radial-gradient(900px 450px at 82% -10%, rgba(254,133,0,0.1), transparent 60%), var(--bg-page)',
           }}
         >
-          <div className="card-primary w-full max-w-lg text-center" style={{ padding: '2.5rem' }}>
+          <div className="card-primary w-full max-w-lg text-center" role="alert" style={{ padding: '2.5rem' }}>
             <div className="flex items-center justify-center mb-5">
               <AlertTriangle className="w-11 h-11" style={{ color: 'var(--error)' }} />
             </div>
@@ -63,7 +64,7 @@ class ErrorBoundary extends Component<Props, State> {
             >
               palpal
             </p>
-            <h2 className="heading-primary">Something went wrong</h2>
+            <h1 className="heading-primary">Something went wrong</h1>
 
             <p className="text-body mb-7">
               We encountered an unexpected error. Your library is safe — try again or reload the page.
@@ -94,7 +95,7 @@ class ErrorBoundary extends Component<Props, State> {
               </details>
             )}
           </div>
-        </div>
+        </main>
       );
     }
 

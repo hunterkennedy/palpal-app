@@ -1,13 +1,43 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useTransition } from 'react';
-import { Trash2, Clock, Play, BookmarkX, ChevronDown, Loader2 } from 'lucide-react';
-import { getSavedChunks, unsaveChunk, clearSavedChunks, MAX_SAVED_CHUNKS, type SavedChunk } from '@/lib/cookies';
+import React, { useState, useEffect, useCallback, useTransition, useRef } from 'react';
+import Link from 'next/link';
+import {
+  Trash2,
+  Clock,
+  Play,
+  BookmarkX,
+  ChevronDown,
+  Loader2,
+  Download,
+  Copy,
+  Check,
+  Undo2,
+  X,
+} from 'lucide-react';
+import {
+  getSavedChunks,
+  unsaveChunk,
+  clearSavedChunks,
+  restoreSavedChunk,
+  restoreSavedChunks,
+  MAX_SAVED_CHUNKS,
+  type SavedChunk,
+} from '@/lib/cookies';
 import ChunkContextView from '@/components/ChunkContextView';
 import { getWatchUrl, getWatchText, isChunkContextResponse, isPatreonSource } from '@/lib/chunk-utils';
 import { trackFeature, trackOpen } from '@/lib/analytics';
 import type { ConductorChunk } from '@/lib/conductor';
 import ConfirmDialog from '@/components/ConfirmDialog';
+import { formatRelativeDate } from '@/lib/format';
+import {
+  buildChunkShareUrl,
+  copyText,
+  downloadTextFile,
+  formatQuoteText,
+  savedChunksToJson,
+  savedChunksToMarkdown,
+} from '@/lib/share';
 
 interface ContextData {
   chunks: ConductorChunk[];
@@ -23,7 +53,16 @@ interface ChunkContextState {
   failed: boolean;
 }
 
+type UndoState =
+  | { type: 'remove'; chunk: SavedChunk }
+  | { type: 'clear'; chunks: SavedChunk[] }
+  | null;
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function contextPanelId(chunkId: string): string {
+  return `saved-context-${chunkId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+}
 
 interface SavedPageProps {
   onSaveStatusChange?: () => void;
@@ -34,7 +73,19 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
   const [loading, setLoading] = useState(true);
   const [contextStates, setContextStates] = useState<Record<string, ChunkContextState>>({});
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [undoState, setUndoState] = useState<UndoState>(null);
+  const [announcement, setAnnouncement] = useState('');
+  const [exportNotice, setExportNotice] = useState('');
+  const [copyFeedback, setCopyFeedback] = useState<{ chunkId: string; ok: boolean } | null>(null);
+  const copyTimer = useRef<number | null>(null);
   const [, startContextTransition] = useTransition();
+  const pageHeadingRef = useRef<HTMLHeadingElement>(null);
+  const chunkHeadingRefs = useRef<Record<string, HTMLHeadingElement | null>>({});
+  const exportDetailsRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+  }, []);
 
   const getContextState = (chunkId: string): ChunkContextState =>
     contextStates[chunkId] ?? { expanded: false, loading: false, data: null, radius: 2, failed: false };
@@ -72,7 +123,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
     } catch {
       setContextStates(prev => ({
         ...prev,
-        [chunkId]: { ...prev[chunkId], loading: false, failed: true },
+        [chunkId]: { ...(prev[chunkId] ?? defaultState), loading: false, failed: true },
       }));
     }
   }, []);
@@ -118,61 +169,148 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
     trackFeature('saved_page', countAction);
   }, []);
 
-  const handleUnsaveChunk = (chunkId: string) => {
+  const focusAfterRender = (chunkId?: string) => {
+    window.setTimeout(() => {
+      if (chunkId && chunkHeadingRefs.current[chunkId]) {
+        chunkHeadingRefs.current[chunkId]?.focus();
+      } else {
+        pageHeadingRef.current?.focus();
+      }
+    }, 0);
+  };
+
+  const handleUnsaveChunk = (chunk: SavedChunk) => {
     trackFeature('save', 'unsave');
-    unsaveChunk(chunkId);
-    setSavedChunks(prev => prev.filter(chunk => chunk.id !== chunkId));
+    const remaining = savedChunks.filter(item => item.id !== chunk.id);
+    const removedIndex = savedChunks.findIndex(item => item.id === chunk.id);
+    const nextFocus = remaining[removedIndex] ?? remaining[removedIndex - 1];
+
+    unsaveChunk(chunk.id);
+    setSavedChunks(remaining);
+    setContextStates(prev => {
+      const next = { ...prev };
+      delete next[chunk.id];
+      return next;
+    });
+    setUndoState({ type: 'remove', chunk });
+    setAnnouncement(`Removed “${chunk.episode_title}” from saved clips. Undo available.`);
     onSaveStatusChange?.();
+    focusAfterRender(nextFocus?.id);
   };
 
   const handleClearAll = () => {
+    const previous = savedChunks;
     trackFeature('saved_page', 'clear_all');
     clearSavedChunks();
     setSavedChunks([]);
+    setContextStates({});
+    setUndoState({ type: 'clear', chunks: previous });
+    setAnnouncement(`Cleared ${previous.length} saved clip${previous.length === 1 ? '' : 's'}. Undo available.`);
     onSaveStatusChange?.();
     setShowClearConfirm(false);
+    focusAfterRender();
   };
 
-  const formatSavedDate = (timestamp: number) => {
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-
-    if (diffDays === 0) {
-      return 'Today';
-    } else if (diffDays === 1) {
-      return 'Yesterday';
-    } else if (diffDays < 7) {
-      return `${diffDays} days ago`;
-    } else if (diffDays < 30) {
-      const weeks = Math.floor(diffDays / 7);
-      return `${weeks} week${weeks > 1 ? 's' : ''} ago`;
+  const handleUndo = () => {
+    if (!undoState) return;
+    if (undoState.type === 'remove') {
+      restoreSavedChunk(undoState.chunk);
+      setSavedChunks(getSavedChunks());
+      setAnnouncement(`Restored “${undoState.chunk.episode_title}”.`);
+      setUndoState(null);
+      focusAfterRender(undoState.chunk.id);
     } else {
-      return date.toLocaleDateString();
+      restoreSavedChunks(undoState.chunks);
+      const restored = getSavedChunks();
+      setSavedChunks(restored);
+      setAnnouncement(`Restored ${restored.length} saved clip${restored.length === 1 ? '' : 's'}.`);
+      setUndoState(null);
+      focusAfterRender(restored[0]?.id);
     }
+    onSaveStatusChange?.();
   };
+
+  const handleExport = (format: 'json' | 'markdown') => {
+    const date = new Date().toISOString().slice(0, 10);
+    if (format === 'json') {
+      downloadTextFile(`palpal-saved-clips-${date}.json`, savedChunksToJson(savedChunks), 'application/json');
+      setExportNotice('Downloaded saved clips as JSON.');
+    } else {
+      downloadTextFile(`palpal-saved-clips-${date}.md`, savedChunksToMarkdown(savedChunks), 'text/markdown');
+      setExportNotice('Downloaded saved clips as Markdown.');
+    }
+    if (exportDetailsRef.current) exportDetailsRef.current.open = false;
+  };
+
+  const handleCopySavedQuote = async (chunk: SavedChunk) => {
+    const quote = formatQuoteText({
+      text: chunk.text,
+      episodeTitle: chunk.episode_title,
+      podcastName: chunk.podcast_name,
+      startFormatted: chunk.start_formatted,
+      url: buildChunkShareUrl(chunk.id),
+    });
+    const copied = await copyText(quote);
+    setCopyFeedback({ chunkId: chunk.id, ok: copied });
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopyFeedback(null), 3000);
+  };
+
+  const copyNotice = copyFeedback
+    ? copyFeedback.ok
+      ? 'Quote copied to clipboard.'
+      : 'Could not copy the quote. Please select and copy it manually.'
+    : '';
 
   return (
     <div>
       {/* Page Header */}
       <div className="mb-12">
-        <h1 className="heading-primary">
+        <h1 ref={pageHeadingRef} tabIndex={-1} className="heading-primary focus:outline-none">
           Saved Chunks
         </h1>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <p className="text-xl leading-relaxed">
             {savedChunks.length} saved chunk{savedChunks.length !== 1 ? 's' : ''} stored only in this browser — not synced or backed up
           </p>
           {savedChunks.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowClearConfirm(true)}
-              className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 text-gray-200 hover:bg-red-500/10 hover:text-red-300 group"
-            >
-              <Trash2 className="w-4 h-4 " />
-              Clear All
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <details ref={exportDetailsRef} className="relative">
+                <summary className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl border cursor-pointer list-none transition-colors hover:bg-white/5 min-h-11"
+                  style={{ borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  Export
+                </summary>
+                <div
+                  className="absolute right-0 z-20 mt-1 w-48 rounded-xl border p-1.5 shadow-xl"
+                  style={{ background: 'var(--surface-elevated)', borderColor: 'var(--border-primary)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleExport('json')}
+                    className="filter-option w-full text-left px-3 py-2 rounded-md text-sm min-h-11"
+                  >
+                    Download JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('markdown')}
+                    className="filter-option w-full text-left px-3 py-2 rounded-md text-sm min-h-11"
+                  >
+                    Download Markdown
+                  </button>
+                </div>
+              </details>
+              <button
+                type="button"
+                onClick={() => setShowClearConfirm(true)}
+                className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 text-gray-200 hover:bg-red-500/10 hover:text-red-300 group min-h-11"
+              >
+                <Trash2 className="w-4 h-4" aria-hidden="true" />
+                Clear All
+              </button>
+            </div>
           )}
         </div>
         {savedChunks.length >= MAX_SAVED_CHUNKS && (
@@ -182,39 +320,96 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
         )}
       </div>
 
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+        {exportNotice ? ` ${exportNotice}` : ''}
+        {copyNotice ? ` ${copyNotice}` : ''}
+      </div>
+
+      {/* Undo bar for removals and clear-all */}
+      {undoState && (
+        <div
+          className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm"
+          role="group"
+          aria-label="Undo available"
+          style={{
+            backgroundColor: 'var(--surface-secondary)',
+            borderColor: 'var(--border-primary)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <span>
+            {undoState.type === 'remove'
+              ? `Removed “${undoState.chunk.episode_title}”.`
+              : `Cleared ${undoState.chunks.length} saved clip${undoState.chunks.length === 1 ? '' : 's'}.`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleUndo}
+              className="btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-sm min-h-11"
+            >
+              <Undo2 className="w-4 h-4" aria-hidden="true" />
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => setUndoState(null)}
+              className="flex items-center justify-center min-w-11 min-h-11 rounded-full hover:bg-white/10"
+              aria-label="Dismiss undo message"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <div className="section-container">
         {loading ? (
-          <section>
+          <section role="status" aria-live="polite">
             <div className="card-primary text-center">
-              <div className="spinner"></div>
+              <div className="spinner" aria-hidden="true"></div>
               <p className="text-body">Loading saved chunks...</p>
             </div>
           </section>
         ) : savedChunks.length === 0 ? (
           <section>
             <div className="card-primary text-center">
-              <BookmarkX className="w-20 h-20 text-gray-500 mx-auto mb-6" />
+              <BookmarkX className="w-20 h-20 mx-auto mb-6" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
               <h2 className="heading-secondary">No saved chunks yet</h2>
-              <p className="text-body max-w-lg mx-auto">
-                Save your favorite podcast moments by clicking the "Save" button on search results.
+              <p className="text-body max-w-lg mx-auto mb-6">
+                Save your favorite podcast moments by clicking the &quot;Save&quot; button on search results.
                 They stay only in this browser and are not synced or backed up.{' '}
                 Up to {MAX_SAVED_CHUNKS} most recent saved chunks are kept.
               </p>
+              <Link href="/" className="btn-primary">
+                Search podcasts
+              </Link>
             </div>
           </section>
         ) : (
           <section>
             <div className="space-y-6">
-              {savedChunks.map((chunk, index) => (
+              {savedChunks.map((chunk, index) => {
+                const ctx = getContextState(chunk.id);
+                const panelId = contextPanelId(chunk.id);
+                const headingId = `saved-chunk-heading-${index}`;
+                return (
                 <article
                   key={chunk.id}
                   className="card-primary"
+                  aria-labelledby={headingId}
                 >
                   {/* Chunk Header */}
                   <div className="mb-4">
                     <div className="flex items-start justify-between mb-3">
-                      <h3 className="heading-secondary flex-1 mr-4">
+                      <h3
+                        id={headingId}
+                        ref={el => { chunkHeadingRefs.current[chunk.id] = el; }}
+                        tabIndex={-1}
+                        className="heading-secondary flex-1 mr-4 focus:outline-none"
+                      >
                         {chunk.episode_title}
                       </h3>
                       <div className="text-meta font-mono">
@@ -237,12 +432,12 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                         href={getWatchUrl(chunk)!}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className={`flex items-center gap-2 transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 rounded-md p-1 -m-1 font-medium text-sm group ${
+                        className={`flex items-center gap-2 transition-all duration-300 rounded-md p-1 -m-1 font-medium text-sm group min-h-11 ${
                           isPatreonSource(chunk)
-                            ? 'text-orange-400 hover:text-orange-300 focus:ring-orange-500'
-                            : 'text-red-400 hover:text-red-300 focus:ring-red-500'
+                            ? 'text-orange-400 hover:text-orange-300'
+                            : 'text-red-400 hover:text-red-300'
                         }`}
-                        aria-label={`${getWatchText(chunk).replace('Watch on ', `Watch "${chunk.episode_title}" on `)}`}
+                        aria-label={`${getWatchText(chunk).replace('Watch on ', `Watch “${chunk.episode_title}” on `)} at ${chunk.start_formatted} (opens in a new tab)`}
                         onClick={() => {
                           if (!chunk.podcast_id) return;
                           trackOpen({
@@ -253,7 +448,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                           });
                         }}
                       >
-                        <Play className="w-4 h-4 " aria-hidden="true" />
+                        <Play className="w-4 h-4" aria-hidden="true" />
                         <span>{getWatchText(chunk)}</span>
                       </a>
                       )}
@@ -264,15 +459,14 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                       </div>
 
                       <div className="flex items-center gap-2 text-meta p-1 -m-1">
-                        <span>Saved {formatSavedDate(chunk.savedAt)}</span>
+                        <span>Saved {formatRelativeDate(chunk.savedAt)}</span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {/* Context button */}
                       {(() => {
                         const hasValidId = chunk.id && UUID_RE.test(chunk.id);
-                        const ctx = getContextState(chunk.id);
                         if (!hasValidId) {
                           return (
                             <span
@@ -287,11 +481,13 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                         }
                         return (
                           <button
+                            type="button"
                             onClick={() => handleToggleContext(chunk.id)}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 focus:ring-gray-500 pill-enhanced"
-                            style={{ color: 'var(--text-muted)' }}
-                            aria-label={ctx.expanded ? 'Hide context' : 'Show context'}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 pill-enhanced min-h-11"
+                            style={{ color: 'var(--text-secondary)' }}
+                            aria-label={ctx.expanded ? `Hide context for “${chunk.episode_title}”` : `Show context for “${chunk.episode_title}”`}
                             aria-expanded={ctx.expanded}
+                            aria-controls={panelId}
                           >
                             {ctx.loading && !ctx.expanded ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -307,56 +503,121 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                       })()}
 
                       <button
-                        onClick={() => handleUnsaveChunk(chunk.id)}
-                        className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 focus:ring-offset-gray-900 text-gray-200 hover:bg-red-500/10 hover:text-red-300 group"
-                        aria-label="Remove from saved"
+                        type="button"
+                        onClick={() => handleCopySavedQuote(chunk)}
+                        className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 min-h-11 ${
+                          copyFeedback?.chunkId === chunk.id && copyFeedback.ok
+                            ? 'pill-selected'
+                            : 'pill-enhanced'
+                        }`}
+                        style={
+                          copyFeedback?.chunkId === chunk.id && !copyFeedback.ok
+                            ? { color: 'var(--error)', borderColor: 'var(--error)' }
+                            : undefined
+                        }
+                        aria-label={`Copy quote from “${chunk.episode_title}”`}
                       >
-                        <BookmarkX className="w-4 h-4 " />
+                        <span className="inline-flex w-4 h-4 items-center justify-center flex-shrink-0" aria-hidden="true">
+                          {copyFeedback?.chunkId === chunk.id && copyFeedback.ok ? (
+                            <Check className="w-4 h-4" />
+                          ) : (
+                            <Copy className="w-4 h-4" />
+                          )}
+                        </span>
+                        <span className="inline-grid text-center" aria-hidden="true">
+                          <span className={`col-start-1 row-start-1 whitespace-nowrap ${
+                            copyFeedback?.chunkId === chunk.id ? 'invisible' : ''
+                          }`}>
+                            Copy
+                          </span>
+                          <span className={`col-start-1 row-start-1 whitespace-nowrap ${
+                            copyFeedback?.chunkId === chunk.id && copyFeedback.ok ? '' : 'invisible'
+                          }`}>
+                            Copied!
+                          </span>
+                          <span className={`col-start-1 row-start-1 whitespace-nowrap ${
+                            copyFeedback?.chunkId === chunk.id && !copyFeedback.ok ? '' : 'invisible'
+                          }`}>
+                            Copy failed
+                          </span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleUnsaveChunk(chunk)}
+                        className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 focus:ring-offset-gray-900 text-gray-200 hover:bg-red-500/10 hover:text-red-300 group min-h-11"
+                        aria-label={`Remove “${chunk.episode_title}” from saved`}
+                      >
+                        <BookmarkX className="w-4 h-4" aria-hidden="true" />
                         <span>Remove</span>
                       </button>
                     </div>
                   </div>
 
                   {/* Inline context */}
-                  {(() => {
-                    const ctx = getContextState(chunk.id);
-                    if (!ctx.expanded) return null;
-                    if (ctx.loading && !ctx.data) {
-                      return (
+                  {ctx.expanded && (
+                    <div id={panelId}>
+                      {ctx.loading && !ctx.data && (
                         <div
+                          role="status"
+                          aria-live="polite"
                           className="mt-4 border-t flex items-center justify-center py-6"
                           style={{ borderColor: 'var(--border-primary)' }}
                         >
-                          <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-muted)' }} />
+                          <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+                          <span className="sr-only">Loading episode context…</span>
                         </div>
-                      );
-                    }
-                    if (ctx.failed) {
-                      return (
+                      )}
+                      {ctx.data && (
+                        <>
+                          <ChunkContextView
+                            chunks={ctx.data.chunks}
+                            matchedChunkId={chunk.id}
+                            hasMoreBefore={ctx.data.hasMoreBefore}
+                            hasMoreAfter={ctx.data.hasMoreAfter}
+                            isLoading={ctx.loading}
+                            onLoadMore={() => handleLoadMore(chunk.id)}
+                          />
+                          {ctx.failed && (
+                            <div
+                              role="alert"
+                              className="mt-2 flex flex-wrap items-center justify-center gap-3 text-sm"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              <span>Could not load more episode context.</span>
+                              <button
+                                type="button"
+                                onClick={() => fetchContext(chunk.id, ctx.radius)}
+                                className="btn-secondary px-3 py-1.5 text-sm"
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )}
+                      {ctx.failed && !ctx.data && (
                         <div
-                          className="mt-4 border-t pt-4 text-sm text-center"
+                          role="alert"
+                          className="mt-4 border-t pt-4 flex flex-col sm:flex-row items-center justify-center gap-3 text-sm text-center"
                           style={{ borderColor: 'var(--border-primary)', color: 'var(--text-muted)' }}
                         >
-                          Context unavailable — this chunk may have been re-indexed since it was saved.
+                          <span>Context unavailable — this chunk may have been re-indexed since it was saved.</span>
+                          <button
+                            type="button"
+                            onClick={() => fetchContext(chunk.id, ctx.radius)}
+                            className="btn-secondary px-3 py-1.5 text-sm"
+                          >
+                            Retry
+                          </button>
                         </div>
-                      );
-                    }
-                    if (ctx.data) {
-                      return (
-                        <ChunkContextView
-                          chunks={ctx.data.chunks}
-                          matchedChunkId={chunk.id}
-                          hasMoreBefore={ctx.data.hasMoreBefore}
-                          hasMoreAfter={ctx.data.hasMoreAfter}
-                          isLoading={ctx.loading}
-                          onLoadMore={() => handleLoadMore(chunk.id)}
-                        />
-                      );
-                    }
-                    return null;
-                  })()}
+                      )}
+                    </div>
+                  )}
                 </article>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -364,7 +625,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
       <ConfirmDialog
         open={showClearConfirm}
         title="Clear all saved chunks?"
-        message="This removes every saved chunk and note stored in this browser. This cannot be undone."
+        message={`This removes all ${savedChunks.length} saved clip${savedChunks.length === 1 ? '' : 's'} stored in this browser. You can undo right after clearing.`}
         confirmLabel="Clear all"
         tone="danger"
         onConfirm={handleClearAll}

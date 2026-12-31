@@ -57,7 +57,7 @@ describe('SavedPage', () => {
     expect(screen.getByRole('heading', { name: 'Second Episode' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Saved Episode' })).toBeInTheDocument();
 
-    const removeButtons = screen.getAllByRole('button', { name: 'Remove from saved' });
+    const removeButtons = screen.getAllByRole('button', { name: /Remove .* from saved/ });
     await user.click(removeButtons[0]);
 
     expect(screen.getByText(/1 saved chunk/)).toBeInTheDocument();
@@ -65,6 +65,11 @@ describe('SavedPage', () => {
     expect(getSavedChunks()).toHaveLength(1);
     expect(getSavedChunks()[0].id).toBe(baseChunk.id);
     expect(onSaveStatusChange).toHaveBeenCalledTimes(1);
+
+    // Removal can be undone.
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(getSavedChunks()).toHaveLength(2);
+    expect(screen.getByText('Second saved moment.')).toBeInTheDocument();
   });
 
   it('confirms before clearing all saved chunks', async () => {

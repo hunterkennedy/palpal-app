@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useId } from 'react';
+import ReactDOM from 'react-dom';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface ConfirmDialogProps {
@@ -28,9 +29,9 @@ export default function ConfirmDialog({
   const messageId = useId();
   const dialogRef = useFocusTrap<HTMLDivElement>(open, onClose);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return ReactDOM.createPortal(
     <div
       className="modal-overlay"
       onMouseDown={(event) => {
@@ -72,6 +73,7 @@ export default function ConfirmDialog({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

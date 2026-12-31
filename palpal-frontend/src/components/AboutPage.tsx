@@ -7,16 +7,9 @@ import sanitizeHtml from 'sanitize-html';
 import PageViewTracker from '@/components/PageViewTracker';
 import { GithubIcon } from '@/components/GithubIcon';
 import type { WhatsNewEntry } from '@/lib/conductor';
+import { formatLongDate } from '@/lib/format';
 
 const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? 'contact@palpal.app';
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  });
-}
 
 export default function AboutPage({ entries }: { entries: WhatsNewEntry[] }) {
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
@@ -69,7 +62,7 @@ export default function AboutPage({ entries }: { entries: WhatsNewEntry[] }) {
                 ) : (
                   entries.map(entry => (
                     <article key={entry.id}>
-                      <div className="text-meta mb-1">{formatDate(entry.posted_at)}</div>
+                      <div className="text-meta mb-1">{formatLongDate(entry.posted_at)}</div>
                       <div
                         className="text-body"
                         dangerouslySetInnerHTML={{ __html: sanitizeHtml(entry.content) }}
@@ -98,9 +91,9 @@ export default function AboutPage({ entries }: { entries: WhatsNewEntry[] }) {
         </section>
 
         {/* Search Tips */}
-        <section>
+        <section id="search-tips" aria-labelledby="search-tips-heading">
           <div className="card-primary">
-            <h2 className="heading-secondary">Search Tips</h2>
+            <h2 id="search-tips-heading" className="heading-secondary">Search Tips</h2>
             <div className="text-body space-y-4">
               <p>
                 palpal uses full-text search to find what you're looking for. Here are some tips to get better results:

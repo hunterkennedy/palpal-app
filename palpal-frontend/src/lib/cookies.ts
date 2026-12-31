@@ -263,6 +263,29 @@ export function isChunkSaved(chunkId: string): boolean {
 }
 
 /**
+ * Restore one or more saved chunks (used by undo). Existing chunks with the
+ * same id are replaced, the list stays newest-first, and the cap is enforced.
+ */
+export function restoreSavedChunks(chunks: SavedChunk[]): boolean {
+  try {
+    const byId = new Map<string, SavedChunk>();
+    for (const chunk of getSavedChunks()) byId.set(chunk.id, chunk);
+    for (const chunk of chunks) byId.set(chunk.id, chunk);
+    const merged = Array.from(byId.values())
+      .sort((a, b) => b.savedAt - a.savedAt)
+      .slice(0, MAX_SAVED_CHUNKS);
+    return lsSet(SAVED_CHUNKS_KEY, JSON.stringify(merged));
+  } catch (error) {
+    console.warn('Failed to restore saved chunks:', error);
+    return false;
+  }
+}
+
+export function restoreSavedChunk(chunk: SavedChunk): boolean {
+  return restoreSavedChunks([chunk]);
+}
+
+/**
  * Clear all saved chunks
  */
 export function clearSavedChunks(): void {

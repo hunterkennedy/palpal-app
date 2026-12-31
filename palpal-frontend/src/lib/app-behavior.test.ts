@@ -125,8 +125,17 @@ describe('preferences and saved chips (localStorage + legacy cookie migration)',
 
     cookies.unsaveChunk('c1');
     expect(cookies.getSavedChunks().map(c => c.id)).toEqual(['c2']);
+    const savedBeforeRestore = { ...base, id: 'c3', text: 'restored', savedAt: Date.now() + 1000 };
+    expect(cookies.restoreSavedChunk(savedBeforeRestore)).toBe(true);
+    expect(cookies.getSavedChunks().map(c => c.id)).toEqual(['c3', 'c2']);
     cookies.clearSavedChunks();
     expect(cookies.getSavedChunks()).toEqual([]);
+    expect(cookies.restoreSavedChunks([
+      { ...base, id: 'c4', savedAt: 4 },
+      { ...base, id: 'c5', savedAt: 8 },
+    ])).toBe(true);
+    expect(cookies.getSavedChunks().map(c => c.id)).toEqual(['c5', 'c4']);
+    cookies.clearSavedChunks();
 
     // malformed stored entries are dropped
     storage.setItem('palpal_saved_chunks', JSON.stringify([{ id: 'bad' }, { ...base, savedAt: 1 }]));

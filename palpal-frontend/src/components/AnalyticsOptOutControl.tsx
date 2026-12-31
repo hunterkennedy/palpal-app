@@ -10,6 +10,7 @@ import {
 export default function AnalyticsOptOutControl() {
   const [analyticsOptOut, setAnalyticsOptOutState] = useState<boolean | null>(null);
   const [privacySignal, setPrivacySignal] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
 
   useEffect(() => {
     setAnalyticsOptOutState(getAnalyticsOptOutPreference());
@@ -21,6 +22,11 @@ export default function AnalyticsOptOutControl() {
     const next = !analyticsOptOut;
     setAnalyticsOptOut(next);
     setAnalyticsOptOutState(next);
+    setAnnouncement(
+      next
+        ? 'Analytics is now off for this browser.'
+        : 'Analytics is now on for this browser.',
+    );
   };
 
   const analyticsOff = privacySignal || analyticsOptOut === true;
@@ -52,13 +58,18 @@ export default function AnalyticsOptOutControl() {
           onClick={toggleAnalytics}
           disabled={analyticsOptOut === null || privacySignal}
         >
-          {privacySignal
-            ? 'Browser signal active'
-            : analyticsOptOut
-              ? 'Turn analytics back on'
-              : 'Turn off analytics'}
+          {analyticsOptOut === null
+            ? 'Checking…'
+            : privacySignal
+              ? 'Browser signal active'
+              : analyticsOptOut
+                ? 'Turn analytics back on'
+                : 'Turn off analytics'}
         </button>
       </div>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </span>
       <p className="text-xs mt-3" style={{ color: 'var(--text-secondary)' }}>
         This choice is stored only in this browser&apos;s local storage. It does not affect other devices. Because
         analytics records are aggregate and unlinked, I cannot identify or delete a specific person&apos;s past

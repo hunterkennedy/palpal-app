@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useId } from 'react';
 import { ChevronDown, Layers, Grid, Minus } from 'lucide-react';
 
 export type GroupByOption = 'none' | 'episode' | 'podcast';
@@ -18,16 +18,28 @@ export default function GroupByFilter({
 }: GroupByFilterProps) {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+
+  const closeMenu = (restoreFocus: boolean) => {
+    setIsOpen(false);
+    if (restoreFocus) triggerRef.current?.focus();
+  };
 
   useEffect(() => {
+    if (!isOpen) return;
+
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
+        closeMenu(false);
       }
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeMenu(true);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
@@ -35,7 +47,7 @@ export default function GroupByFilter({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, []);
+  }, [isOpen]);
 
   const groupByOptions = [
     { value: 'none' as GroupByOption, label: 'No grouping', icon: Minus },
@@ -49,40 +61,43 @@ export default function GroupByFilter({
   return (
     <div className={`relative ${className}`} ref={dropdownRef}>
       <button
+        ref={triggerRef}
         type="button"
-        aria-label="Group results"
-        aria-haspopup="menu"
+        aria-label={`Group results: ${currentGroupBy?.label ?? 'No grouping'}`}
         aria-expanded={isOpen}
-        onClick={() => setIsOpen(!isOpen)}
+        aria-controls={panelId}
+        onClick={() => setIsOpen(open => !open)}
         className={`filter-trigger flex items-center gap-2 px-3 py-2 rounded-lg w-40 h-10 ${groupBy !== 'none' ? 'is-active' : ''}`}
       >
-        {/* Icon Section - Left aligned, fixed width */}
         <div className="flex items-center justify-start w-4 h-4 flex-shrink-0">
-          <CurrentIcon className="w-4 h-4" />
+          <CurrentIcon className="w-4 h-4" aria-hidden="true" />
         </div>
 
-        {/* Text Section - Left aligned against icon */}
         <span className="text-sm font-medium truncate flex-1 text-left min-w-0">{currentGroupBy?.label}</span>
 
-        {/* Chevron - Right aligned */}
-        <ChevronDown className={`w-4 h-4 transition-transform duration-200 flex-shrink-0 ${isOpen ? 'rotate-180' : ''}`} />
+        <ChevronDown
+          className={`w-4 h-4 transition-transform duration-200 flex-shrink-0 ${isOpen ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
       </button>
 
       {isOpen && (
-        <div className="filter-dropdown absolute top-full mt-1 right-0 w-44 rounded-lg z-[99999]">
-          <div className="p-1.5">
+        <div id={panelId} className="filter-dropdown absolute top-full mt-1 right-0 w-44 rounded-lg z-[99999]">
+          <div className="p-1.5" role="group" aria-label="Grouping options">
             {groupByOptions.map((option) => (
               <button
                 key={option.value}
+                type="button"
+                aria-pressed={groupBy === option.value}
                 onClick={() => {
                   onGroupByChange(option.value);
-                  setIsOpen(false);
+                  closeMenu(true);
                 }}
                 className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm ${
                   groupBy === option.value ? 'filter-option-selected' : 'filter-option'
                 }`}
               >
-                <option.icon className="w-4 h-4" />
+                <option.icon className="w-4 h-4" aria-hidden="true" />
                 <span>{option.label}</span>
               </button>
             ))}

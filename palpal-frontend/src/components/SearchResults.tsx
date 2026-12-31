@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { AlertTriangle, RefreshCw, ChevronDown, X } from 'lucide-react';
+import Link from 'next/link';
 import Image from 'next/image';
 import { SearchHit, ErrorState } from '@/types';
 import { saveChunk, unsaveChunk, isChunkSaved, MAX_SAVED_CHUNKS } from '@/lib/cookies';
@@ -24,15 +25,40 @@ interface SearchResultsProps {
   isLoadingMore?: boolean;
   hasMore?: boolean;
   onLoadMore?: () => void;
+  loadMoreError?: string | null;
+  onRetryLoadMore?: () => void;
   refreshSaveStatus?: boolean;
   groupBy?: GroupByOption;
   podcasts?: PodcastConfig[];
+  hasActiveFilters?: boolean;
+  onClearFilters?: () => void;
 }
 
 
-export default function SearchResults({ query, correctedQuery, relaxed = false, onSearchInstead, results, totalHits, error, isSearching, hasSearched, isLoadingMore, hasMore, onLoadMore, refreshSaveStatus, groupBy = 'none', podcasts }: SearchResultsProps) {
+export default function SearchResults({
+  query,
+  correctedQuery,
+  relaxed = false,
+  onSearchInstead,
+  results,
+  totalHits,
+  error,
+  isSearching,
+  hasSearched,
+  isLoadingMore,
+  hasMore,
+  onLoadMore,
+  loadMoreError,
+  onRetryLoadMore,
+  refreshSaveStatus,
+  groupBy = 'none',
+  podcasts,
+  hasActiveFilters = false,
+  onClearFilters,
+}: SearchResultsProps) {
   const [savedChunkIds, setSavedChunkIds] = useState<Set<string>>(new Set());
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [saveAnnouncement, setSaveAnnouncement] = useState('');
 
   // Function to update saved state
   const updateSavedState = useCallback(() => {
@@ -44,7 +70,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
     });
     setSavedChunkIds(newSavedIds);
   }, [results]);
-  
+
   // Load saved chunks state on mount and when results change
   useEffect(() => {
     updateSavedState();
@@ -57,9 +83,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
     }
   }, [refreshSaveStatus, updateSavedState]);
 
-  const handleSaveToggle = (hit: SearchHit, event: React.MouseEvent) => {
-    event.stopPropagation();
-
+  const handleSaveToggle = (hit: SearchHit) => {
     if (!hit.id) return;
 
     const isSaved = savedChunkIds.has(hit.id);
@@ -67,6 +91,8 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
     if (isSaved) {
       trackFeature('save', 'unsave');
       unsaveChunk(hit.id);
+      setSaveNotice(null);
+      setSaveAnnouncement(`Removed “${hit.episode_title}” from saved clips.`);
       setSavedChunkIds(prev => {
         const next = new Set(prev);
         next.delete(hit.id);
@@ -103,13 +129,13 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
       } else {
         setSaveNotice(null);
       }
+      setSaveAnnouncement(`Saved “${hit.episode_title}” at ${hit.start_formatted}.`);
       setSavedChunkIds(prev => {
         const next = new Set(prev).add(hit.id);
         return next;
       });
     }
   };
-
 
   // Group results based on groupBy option
   const groupedResults = React.useMemo(() => {
@@ -151,15 +177,15 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
 
   if (error) {
     return (
-      <div className="card-primary border-red-500/30">
+      <div className="card-primary border-red-500/30" role="alert">
         <div className="text-center">
           <div className="flex items-center justify-center mb-4">
-            <AlertTriangle className="w-8 h-8 text-red-400" />
+            <AlertTriangle className="w-8 h-8 text-red-400" aria-hidden="true" />
           </div>
 
-          <h3 className="heading-secondary text-red-400 mb-2">
+          <h2 className="heading-secondary text-red-400 mb-2">
             {error.title}
-          </h3>
+          </h2>
 
           <p className="text-body mb-6">
             {error.message}
@@ -167,10 +193,11 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
 
           {error.action && (
             <button
+              type="button"
               onClick={error.action.handler}
               className="btn-primary inline-flex items-center space-x-2"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className="w-4 h-4" aria-hidden="true" />
               <span>{error.action.label}</span>
             </button>
           )}
@@ -180,17 +207,36 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
   }
 
   if (isSearching) {
-    return <SearchResultsSkeleton />;
+    return (
+      <div role="status" aria-live="polite">
+        <span className="sr-only">Searching{query ? ` for ${query}` : ''}…</span>
+        <SearchResultsSkeleton />
+      </div>
+    );
   }
 
   if (results.length === 0) {
     return (
-      <div className="empty-state">
+      <div className="empty-state" role="status" aria-live="polite">
         <div className="text-center py-8">
           {hasSearched ? (
             <>
               <p className="text-body mb-4">No results found for &ldquo;{query}&rdquo;</p>
-              <p className="text-meta">Try different keywords or broaden your filters.</p>
+              <p className="text-meta mb-2">Try different keywords or broaden your filters.</p>
+              <p className="text-meta mb-5">
+                Search tip: use <code>&quot;exact phrase&quot;</code>, <code>-exclude</code> to remove a word,
+                or <code>OR</code> to match either term.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {hasActiveFilters && onClearFilters && (
+                  <button type="button" onClick={onClearFilters} className="btn-secondary px-4 py-2 text-sm">
+                    Clear filters
+                  </button>
+                )}
+                <Link href="/about#search-tips" className="btn-secondary px-4 py-2 text-sm">
+                  Search tips
+                </Link>
+              </div>
             </>
           ) : (
             <p className="text-meta">Press Enter to search</p>
@@ -206,6 +252,10 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
       role="region"
       aria-label="Search results"
     >
+      <h2 className="sr-only">Search results</h2>
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {saveAnnouncement}
+      </div>
       {correctedQuery ? (
         <p className="text-meta" role="status" aria-live="polite">
           Showing results for &ldquo;<em>{correctedQuery}</em>&rdquo;.{' '}
@@ -213,7 +263,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
             <button
               type="button"
               onClick={() => onSearchInstead(query)}
-              className="underline hover:text-orange-400 focus:outline-none focus:ring-2 focus:ring-orange-500 rounded"
+              className="underline hover:text-orange-400 rounded"
             >
               Search instead for &ldquo;{query}&rdquo;
             </button>
@@ -244,7 +294,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
           <button
             type="button"
             onClick={() => setSaveNotice(null)}
-            className="flex-shrink-0 p-0.5 rounded hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-orange-500"
+            className="flex-shrink-0 flex items-center justify-center min-w-11 min-h-11 rounded hover:opacity-80"
             style={{ color: 'var(--text-muted)' }}
             aria-label="Dismiss saved limit warning"
           >
@@ -270,7 +320,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
                     return podcastConfig?.image ? (
                       <Image
                         src={podcastConfig.image}
-                        alt={`${hits[0]?.podcast_name} icon`}
+                        alt=""
                         width={24}
                         height={24}
                         unoptimized
@@ -280,7 +330,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
                   })()}
                   <span>{getGroupTitle(groupKey, hits)}</span>
                   <span className="text-sm font-normal" style={{ color: 'var(--text-muted)' }}>
-                    {hits.length} result{hits.length !== 1 ? 's' : ''}
+                    {hits.length} shown
                   </span>
                 </h3>
               </div>
@@ -296,6 +346,7 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
                 <SearchResultCard
                   key={hit.id || `${groupKey}-${index}`}
                   hit={hit}
+                  query={query}
                   groupKey={groupKey}
                   index={index}
                   isSaved={hit.id ? savedChunkIds.has(hit.id) : false}
@@ -308,17 +359,39 @@ export default function SearchResults({ query, correctedQuery, relaxed = false, 
         ))}
       </div>
 
+      {loadMoreError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row items-center justify-center gap-3 rounded-xl border px-4 py-3 text-sm"
+          style={{
+            backgroundColor: 'var(--surface-secondary)',
+            borderColor: 'var(--error)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <span>{loadMoreError}</span>
+          <button
+            type="button"
+            onClick={onRetryLoadMore ?? onLoadMore}
+            className="btn-secondary px-3 py-1.5 text-sm"
+          >
+            Retry loading more
+          </button>
+        </div>
+      )}
+
       {hasMore && (
         <div className="flex justify-center pt-2">
           <button
+            type="button"
             onClick={onLoadMore}
             disabled={isLoadingMore}
             className="flex items-center gap-2 btn-secondary px-6 py-3 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isLoadingMore ? (
-              <RefreshCw className="w-4 h-4 animate-spin" />
+              <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
             ) : (
-              <ChevronDown className="w-4 h-4" />
+              <ChevronDown className="w-4 h-4" aria-hidden="true" />
             )}
             <span>{isLoadingMore ? 'Loading...' : 'Load more'}</span>
           </button>

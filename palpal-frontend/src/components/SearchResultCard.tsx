@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useId, useRef } from 'react';
 import {
   Clock,
   Play,
@@ -9,6 +9,10 @@ import {
   Calendar,
   ChevronDown,
   Loader2,
+  Copy,
+  Share2,
+  Flag,
+  Check,
 } from 'lucide-react';
 import Image from 'next/image';
 import sanitizeHtml from 'sanitize-html';
@@ -18,6 +22,13 @@ import { getWatchUrl, getWatchText, isChunkContextResponse, isPatreonSource } fr
 import { trackFeature, trackOpen } from '@/lib/analytics';
 import ChunkContextView from '@/components/ChunkContextView';
 import type { ConductorChunk } from '@/lib/conductor';
+import { formatRelativeDate } from '@/lib/format';
+import {
+  buildChunkShareUrl,
+  buildReportProblemMailto,
+  copyText,
+  formatQuoteText,
+} from '@/lib/share';
 
 // Postgres ts_headline only inserts <mark>; allow exactly that tag and no
 // attributes rather than relying on a regex to strip everything else.
@@ -25,33 +36,8 @@ function sanitizeHighlight(html: string): string {
   return sanitizeHtml(html, { allowedTags: ['mark'], allowedAttributes: {} });
 }
 
-const formatPublicationDate = (dateString?: string): string => {
-  if (!dateString) return '';
-  try {
-    const date = new Date(dateString);
-    if (Number.isNaN(date.getTime())) return '';
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    if (diffMs < 0) {
-      return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-    }
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-    if (diffDays === 0) return 'Today';
-    if (diffDays === 1) return 'Yesterday';
-    if (diffDays < 7) return `${diffDays} days ago`;
-    if (diffDays < 30) {
-      const weeks = Math.floor(diffDays / 7);
-      return `${weeks} week${weeks > 1 ? 's' : ''} ago`;
-    }
-    if (diffDays < 365) {
-      const months = Math.floor(diffDays / 30);
-      return `${months} month${months > 1 ? 's' : ''} ago`;
-    }
-    return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-  } catch {
-    return '';
-  }
-};
+const formatPublicationDate = (dateString?: string): string =>
+  dateString ? formatRelativeDate(dateString) : '';
 
 interface ContextData {
   chunks: ConductorChunk[];
@@ -61,15 +47,17 @@ interface ContextData {
 
 interface SearchResultCardProps {
   hit: SearchHit;
+  query?: string;
   groupKey: string;
   index: number;
   isSaved: boolean;
-  onSaveToggle: (hit: SearchHit, event: React.MouseEvent) => void;
+  onSaveToggle: (hit: SearchHit) => void;
   podcasts?: PodcastConfig[];
 }
 
 export default function SearchResultCard({
   hit,
+  query = '',
   groupKey,
   index,
   isSaved,
@@ -81,6 +69,32 @@ export default function SearchResultCard({
   const [isLoadingContext, setIsLoadingContext] = useState(false);
   const [contextFailed, setContextFailed] = useState(false);
   const [radius, setRadius] = useState(2);
+  const [copyFeedback, setCopyFeedback] = useState<{
+    action: 'quote' | 'share';
+    ok: boolean;
+  } | null>(null);
+  const noticeTimer = useRef<number | null>(null);
+  const contextRegionId = useId();
+
+  useEffect(() => () => {
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+  }, []);
+
+  const copyNotice = copyFeedback
+    ? copyFeedback.ok
+      ? copyFeedback.action === 'quote'
+        ? 'Quote copied to clipboard.'
+        : 'Result link copied to clipboard.'
+      : copyFeedback.action === 'quote'
+        ? 'Could not copy the quote. Please select and copy it manually.'
+        : 'Could not copy the result link.'
+    : '';
+
+  const announceCopy = (action: 'quote' | 'share', ok: boolean) => {
+    setCopyFeedback({ action, ok });
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setCopyFeedback(null), 3000);
+  };
 
   const fetchContext = useCallback(
     async (r: number) => {
@@ -143,10 +157,42 @@ export default function SearchResultCard({
     fetchContext(newRadius);
   }, [radius, fetchContext]);
 
+  const handleCopyQuote = async () => {
+    const shareUrl = hit.id ? buildChunkShareUrl(hit.id) : undefined;
+    const quote = formatQuoteText({
+      text: hit.text,
+      episodeTitle: hit.episode_title,
+      podcastName: hit.podcast_name,
+      startFormatted: hit.start_formatted,
+      url: shareUrl,
+    });
+    const copied = await copyText(quote);
+    announceCopy('quote', copied);
+  };
+
+  const handleShare = async () => {
+    if (!hit.id) return;
+    const copied = await copyText(buildChunkShareUrl(hit.id));
+    announceCopy('share', copied);
+  };
+
   const podcastConfig = podcasts?.find(p => p.id === hit.podcast_id) ?? null;
+  const quoteCopied = copyFeedback?.action === 'quote' && copyFeedback.ok;
+  const quoteCopyFailed = copyFeedback?.action === 'quote' && !copyFeedback.ok;
+  const shareCopied = copyFeedback?.action === 'share' && copyFeedback.ok;
+  const shareFailed = copyFeedback?.action === 'share' && !copyFeedback.ok;
+  const reportHref = buildReportProblemMailto({
+    query,
+    episodeTitle: hit.episode_title,
+    podcastName: hit.podcast_name,
+    startFormatted: hit.start_formatted,
+    chunkId: hit.id,
+    pageUrl: hit.id ? buildChunkShareUrl(hit.id) : undefined,
+  });
 
   return (
     <article
+      id={hit.id ? `chunk-${hit.id}` : undefined}
       role="listitem"
       className="card-primary hover:border-orange-500/50 focus-within:ring-2 focus-within:ring-orange-500 focus-within:ring-offset-2 focus-within:ring-offset-gray-900 transition-all duration-200 group relative"
       aria-labelledby={`result-${groupKey}-${index}-title`}
@@ -156,7 +202,7 @@ export default function SearchResultCard({
         {hit.title_highlighted ? (
           <h3
             id={`result-${groupKey}-${index}-title`}
-            className="heading-secondary [&_mark]:bg-orange-500 [&_mark]:text-white [&_mark]:px-1 [&_mark]:rounded"
+            className="heading-secondary"
             dangerouslySetInnerHTML={{
               __html: sanitizeHighlight(hit.title_highlighted),
             }}
@@ -175,7 +221,7 @@ export default function SearchResultCard({
             {podcastConfig?.image ? (
               <Image
                 src={podcastConfig.image}
-                alt={`${hit.podcast_name} icon`}
+                alt=""
                 width={20}
                 height={20}
                 unoptimized
@@ -187,7 +233,7 @@ export default function SearchResultCard({
 
           {hit.publication_date && (
             <div className="flex items-center gap-1 text-meta">
-              <Calendar className="w-3 h-3" />
+              <Calendar className="w-3 h-3" aria-hidden="true" />
               <span>{formatPublicationDate(hit.publication_date)}</span>
             </div>
           )}
@@ -197,7 +243,7 @@ export default function SearchResultCard({
           {hit.text_highlighted ? (
             <p
               id={`result-${groupKey}-${index}-content`}
-              className="text-body [&_mark]:bg-orange-500 [&_mark]:text-white [&_mark]:px-1 [&_mark]:rounded"
+              className="text-body"
               dangerouslySetInnerHTML={{
                 __html: sanitizeHighlight(hit.text_highlighted),
               }}
@@ -214,22 +260,22 @@ export default function SearchResultCard({
 
       </div>
 
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           id={`result-${groupKey}-${index}-meta`}
-          className="flex flex-wrap gap-4 text-sm text-gray-400"
+          className="flex flex-wrap items-center gap-4 text-sm text-gray-400"
         >
           {getWatchUrl(hit) && (
           <a
             href={getWatchUrl(hit)!}
             target="_blank"
             rel="noopener noreferrer"
-            className={`flex items-center gap-1 transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 rounded-md p-1 -m-1 ${
+            className={`flex items-center gap-1 transition-colors rounded-md p-1 -m-1 min-h-11 ${
               isPatreonSource(hit)
-                ? 'text-orange-500 hover:text-orange-400 focus:ring-orange-500'
-                : 'text-red-500 hover:text-red-400 focus:ring-red-500'
+                ? 'text-orange-400 hover:text-orange-300'
+                : 'text-red-400 hover:text-red-300'
             }`}
-            aria-label={`${getWatchText(hit).replace('Watch on ', `Watch "${hit.episode_title}" on `)}${isPatreonSource(hit) ? '' : ` starting at ${hit.start_formatted}`}`}
+            aria-label={`${getWatchText(hit).replace('Watch on ', `Watch "${hit.episode_title}" on `)}${isPatreonSource(hit) ? '' : ` at ${hit.start_formatted}`} (opens in a new tab)`}
             onClick={e => {
               e.stopPropagation();
               trackOpen({
@@ -249,17 +295,29 @@ export default function SearchResultCard({
             <Clock className="w-4 h-4" aria-hidden="true" />
             <span>{hit.start_formatted}</span>
           </div>
+
+          <a
+            href={reportHref}
+            className="flex items-center gap-1 min-h-11 rounded-md p-1 -m-1 hover:text-[var(--text-primary)]"
+            style={{ color: 'var(--text-muted)' }}
+            aria-label={`Report a problem with “${hit.episode_title}”`}
+          >
+            <Flag className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Report</span>
+          </a>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Context expand toggle */}
           {hit.id && (
             <button
+              type="button"
               onClick={handleToggleContext}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 focus:ring-gray-500 pill-enhanced border"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 pill-enhanced border min-h-11"
               style={{ color: 'var(--text-secondary)', borderColor: 'var(--border-primary)' }}
               aria-label={isExpanded ? 'Hide episode context' : 'Show episode context'}
               aria-expanded={isExpanded}
+              aria-controls={contextRegionId}
             >
               {isLoadingContext && !isExpanded ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -273,16 +331,78 @@ export default function SearchResultCard({
             </button>
           )}
 
+          {/* Copy quote */}
+          <button
+            type="button"
+            onClick={handleCopyQuote}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 border min-h-11 ${
+              quoteCopied ? 'pill-selected' : 'pill-enhanced'
+            }`}
+            style={quoteCopyFailed ? { color: 'var(--error)', borderColor: 'var(--error)' } : undefined}
+            aria-label={`Copy quote from “${hit.episode_title}”`}
+          >
+            <span className="inline-flex w-3.5 h-3.5 items-center justify-center flex-shrink-0" aria-hidden="true">
+              {quoteCopied ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </span>
+            <span className="inline-grid text-center" aria-hidden="true">
+              <span className={`col-start-1 row-start-1 whitespace-nowrap ${quoteCopied || quoteCopyFailed ? 'invisible' : ''}`}>
+                Copy quote
+              </span>
+              <span className={`col-start-1 row-start-1 whitespace-nowrap ${quoteCopied ? '' : 'invisible'}`}>
+                Copied!
+              </span>
+              <span className={`col-start-1 row-start-1 whitespace-nowrap ${quoteCopyFailed ? '' : 'invisible'}`}>
+                Copy failed
+              </span>
+            </span>
+          </button>
+
+          {/* Share result link */}
+          {hit.id && (
+            <button
+              type="button"
+              onClick={handleShare}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 border min-h-11 ${
+                shareCopied ? 'pill-selected' : 'pill-enhanced'
+              }`}
+              style={shareFailed ? { color: 'var(--error)', borderColor: 'var(--error)' } : undefined}
+              aria-label={`Copy link to “${hit.episode_title}” at ${hit.start_formatted}`}
+            >
+              <span className="inline-flex w-3.5 h-3.5 items-center justify-center flex-shrink-0" aria-hidden="true">
+                {shareCopied ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+              </span>
+              <span className="inline-grid text-center" aria-hidden="true">
+                <span className={`col-start-1 row-start-1 whitespace-nowrap ${shareCopied || shareFailed ? 'invisible' : ''}`}>
+                  Share
+                </span>
+                <span className={`col-start-1 row-start-1 whitespace-nowrap ${shareCopied ? '' : 'invisible'}`}>
+                  Link copied!
+                </span>
+                <span className={`col-start-1 row-start-1 whitespace-nowrap ${shareFailed ? '' : 'invisible'}`}>
+                  Copy failed
+                </span>
+              </span>
+            </button>
+          )}
+
           {/* Save button */}
           {hit.id && (
             <button
-              onClick={e => onSaveToggle(hit, e)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-medium transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 group/save ${
-                isSaved
-                  ? 'pill-selected focus:ring-orange-500'
-                  : 'pill-enhanced focus:ring-gray-500'
+              type="button"
+              onClick={e => { e.stopPropagation(); onSaveToggle(hit); }}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-medium transition-all duration-300 group/save min-h-11 ${
+                isSaved ? 'pill-selected' : 'pill-enhanced'
               }`}
               aria-label={isSaved ? 'Remove from saved' : 'Save this chunk'}
+              aria-pressed={isSaved}
             >
               {isSaved ? (
                 <BookmarkCheck
@@ -301,38 +421,68 @@ export default function SearchResultCard({
         </div>
       </div>
 
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {copyNotice}
+      </div>
+
       {/* Inline context expansion */}
-      {isExpanded && contextData && (
-        <ChunkContextView
-          chunks={contextData.chunks}
-          matchedChunkId={hit.id}
-          hasMoreBefore={contextData.hasMoreBefore}
-          hasMoreAfter={contextData.hasMoreAfter}
-          isLoading={isLoadingContext}
-          onLoadMore={handleLoadMore}
-        />
-      )}
-      {isExpanded && !contextData && isLoadingContext && (
-        <div
-          className="mt-4 border-t flex items-center justify-center py-6"
-          style={{ borderColor: 'var(--border-primary)' }}
-        >
-          <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-muted)' }} />
-        </div>
-      )}
-      {isExpanded && !contextData && !isLoadingContext && contextFailed && (
-        <div
-          className="mt-4 border-t flex flex-col sm:flex-row items-center justify-center gap-3 py-6 text-sm"
-          style={{ borderColor: 'var(--border-primary)', color: 'var(--text-muted)' }}
-        >
-          <span>Could not load episode context.</span>
-          <button
-            type="button"
-            onClick={() => fetchContext(radius)}
-            className="btn-secondary px-3 py-1.5 text-sm"
-          >
-            Retry
-          </button>
+      {isExpanded && (
+        <div id={contextRegionId}>
+          {contextData && (
+            <>
+              <ChunkContextView
+                chunks={contextData.chunks}
+                matchedChunkId={hit.id}
+                hasMoreBefore={contextData.hasMoreBefore}
+                hasMoreAfter={contextData.hasMoreAfter}
+                isLoading={isLoadingContext}
+                onLoadMore={handleLoadMore}
+              />
+              {contextFailed && (
+                <div
+                  role="alert"
+                  className="mt-2 flex flex-wrap items-center justify-center gap-3 text-sm"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <span>Could not load more episode context.</span>
+                  <button
+                    type="button"
+                    onClick={() => fetchContext(radius)}
+                    className="btn-secondary px-3 py-1.5 text-sm"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+          {!contextData && isLoadingContext && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mt-4 border-t flex items-center justify-center py-6"
+              style={{ borderColor: 'var(--border-primary)' }}
+            >
+              <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+              <span className="sr-only">Loading episode context…</span>
+            </div>
+          )}
+          {!contextData && !isLoadingContext && contextFailed && (
+            <div
+              role="alert"
+              className="mt-4 border-t flex flex-col sm:flex-row items-center justify-center gap-3 py-6 text-sm"
+              style={{ borderColor: 'var(--border-primary)', color: 'var(--text-muted)' }}
+            >
+              <span>Could not load episode context.</span>
+              <button
+                type="button"
+                onClick={() => fetchContext(radius)}
+                className="btn-secondary px-3 py-1.5 text-sm"
+              >
+                Retry
+              </button>
+            </div>
+          )}
         </div>
       )}
     </article>

@@ -175,6 +175,30 @@ describe('FilterModal behavior', () => {
     );
   });
 
+  it('rejects an incomplete or reversed custom date range', async () => {
+    const user = userEvent.setup();
+    const { props } = renderModal();
+
+    await user.click(screen.getByRole('radio', { name: 'Custom Range' }));
+    const [start, end] = document.querySelectorAll<HTMLInputElement>('input[type="date"]');
+    fireEvent.change(start, { target: { value: '2026-02-10' } });
+    fireEvent.change(end, { target: { value: '2026-02-01' } });
+    await user.click(screen.getByRole('button', { name: 'Apply Filters' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Start date must be on or before end date.');
+    expect(props.onApplyFilters).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('labels the custom date inputs', async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(screen.getByRole('radio', { name: 'Custom Range' }));
+    expect(screen.getByLabelText('Start Date')).toBeInTheDocument();
+    expect(screen.getByLabelText('End Date')).toBeInTheDocument();
+  });
+
   it('renders nothing while closed', () => {
     renderModal({ isOpen: false });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
+
   /* Warm & Friendly Dark Theme Palette */
 
   /* Background colors - warm charcoal instead of pure blacks */
@@ -23,8 +25,12 @@
   --text-primary: #faf8f5;      /* Warm white - headings */
   --text-secondary: #eaeaea;    /* Soft warm gray - body text */
   --text-tertiary: #d0cdc7;     /* Warm medium gray - secondary text */
-  --text-muted: #b0ada8;        /* Warm muted gray - muted text (~6.5:1 on surface-primary) */
-  --text-subtle: #7a7671;       /* Warm dark gray - subtle/decorative text only */
+  --text-muted: #b0ada8;        /* Warm muted gray - muted text (~6.3:1 on surface-primary) */
+  --text-subtle: #9d9993;       /* Warm gray - decorative text (~5:1 on surface-primary) */
+
+  /* Highlight colors - dark ink on orange keeps contrast above 7:1 */
+  --highlight-bg: #fe8500;
+  --highlight-text: #1c1b1a;
 
   /* Accent colors - matches logo orange (#fe8500) */
   --accent-primary: #fe8500;    /* Pure logo orange - main accent */
@@ -343,6 +349,38 @@ a.card-secondary:hover, button.card-secondary:hover {
   @apply max-w-4xl mx-auto px-4 py-8;
 }
 
+/* Skip link — visible only on keyboard focus */
+.skip-link {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 100000;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  background: var(--accent-primary);
+  color: var(--bg-tertiary);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+  transition: transform 0.15s ease;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: translateY(0);
+  color: var(--bg-tertiary);
+}
+
+main:focus {
+  outline: none;
+}
+
+/* Search snippets and titles */
+mark {
+  background: var(--highlight-bg);
+  color: var(--highlight-text);
+}
+
 /* Accessibility: Respect user's motion preferences */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -396,6 +434,15 @@ a.card-secondary:hover, button.card-secondary:hover {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 4px 32px rgba(0, 0, 0, 0.4);
+}
+
+.search-bar-enhanced:has(input:focus-visible) {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.search-bar-enhanced input:focus-visible {
+  outline: none;
 }
 
 /* Search input placeholder — use muted token for accessible contrast */
@@ -462,10 +509,42 @@ a.card-secondary:hover, button.card-secondary:hover {
   color: #fecaca;
 }
 
-/* Consistent keyboard focus ring across custom controls. Form controls keep
-   their own focus styles (the search input sits inside an overflow-hidden
-   capsule, so a generic outline would get clipped into orange bars). */
-:where(a, button, [role="button"], [tabindex]):focus-visible {
+/* Consistent keyboard focus ring across links, buttons, and form controls.
+   The search input sits inside an overflow-hidden capsule, so its ring is
+   drawn on the capsule via :has(input:focus-visible) above. */
+:where(a, button, [role="button"], [tabindex], input, select, textarea, summary):focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
+}
+
+.accent-checkbox {
+  accent-color: var(--accent-primary);
+}
+
+/* High-contrast / forced-colors fallbacks for custom surfaces and marks */
+@media (forced-colors: active) {
+  :where(a, button, [role="button"], [tabindex], input, select, textarea, summary):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  mark {
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .card-primary,
+  .card-secondary,
+  .card-elevated,
+  .filter-dropdown,
+  .search-bar-enhanced,
+  .modal-content {
+    border: 1px solid CanvasText;
+  }
+
+  .pill-selected,
+  .btn-active,
+  .filter-option-selected {
+    border: 2px solid Highlight;
+  }
 }

@@ -278,8 +278,9 @@ the auto-download setting.
 Open `http://localhost:$APP_PORT`. Type something a podcast host said. Get back the clip.
 
 - **Filter by podcast** — or search across all of them at once
-- **Sort** by relevance, publish date, or clip duration
+- **Group results** by podcast or episode
 - **Date range** — narrow down to recent episodes or a specific window
+- **Share and save** — copy quotes, link a moment, export saved clips, and keep local recent searches
 - **Expand context** — see the chunks before and after a result for more of the conversation
 - **Jump to timestamp** — YouTube and Patreon results link directly to the right moment; Patreon-hosted RSS feeds still link out to their Patreon post, while generic RSS results are searchable but intentionally have no external watch link, since the feed URL carries a private token
 
