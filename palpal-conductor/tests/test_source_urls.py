@@ -839,7 +839,7 @@ async def test_apply_source_rebind_decrypts_preview_and_encrypts_new_source_url(
     job_id = "00000000-0000-0000-0000-0000000000a4"
     source_id = "00000000-0000-0000-0000-0000000000b1"
     old_url = "https://old.example/feed?token=old"
-    new_url = "https://new.example/feed?token=new"
+    new_url = "https://www.patreon.com/api/rss/u/1/feed?token=new"
 
     payload = {
         "reconcile": True,
@@ -850,7 +850,13 @@ async def test_apply_source_rebind_decrypts_preview_and_encrypts_new_source_url(
         "kind": "source_rebind",
         "source_id": source_id,
         "from": {"site": "rss", "url": old_url},
-        "to": {"site": "rss", "url": new_url, "name": "New RSS", "enabled": True, "filters": {}},
+        "to": {
+            "site": "rss",
+            "url": new_url,
+            "name": "PAL Patreon RSS",
+            "enabled": True,
+            "filters": {},
+        },
         "entries": [],
         "matches": [],
         "metadata": {},
@@ -899,6 +905,15 @@ async def test_apply_source_rebind_decrypts_preview_and_encrypts_new_source_url(
     assert stored_url.startswith("enc:v1:")
     assert "token=new" not in stored_url
     assert source_urls.decrypt_source_url(stored_url, source_id) == new_url
+    assert update_args[6] == "patreon"
+
+    chunk_sync = [
+        (sql, args)
+        for sql, args in conn.execute_calls
+        if "UPDATE transcript_chunks" in sql and "FROM episodes" in sql
+    ]
+    assert len(chunk_sync) == 1
+    assert chunk_sync[0][1] == (source_id, "patreon", "PAL Patreon RSS")
 
 
 # --------------------------------------------------------------------------- #

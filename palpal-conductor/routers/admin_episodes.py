@@ -890,7 +890,9 @@ async def admin_list_episodes(
             SELECT
                 e.id::text, e.video_id, e.title, e.publication_date, e.status,
                 e.error_message, e.blacklisted, s.podcast_id, p.display_name AS podcast_name,
-                s.name AS source_name, s.site, e.duration_seconds,
+                s.name AS source_name, s.site,
+                COALESCE(NULLIF(s.link_site, ''), s.site) AS link_site,
+                e.duration_seconds,
                 e.created_at, e.updated_at,
                 aj.id::text AS active_job_id,
                 aj.status AS active_job_status,
@@ -946,6 +948,7 @@ async def admin_list_episodes(
 
     episodes = []
     for row in rows:
+        row = dict(row)
         episode = {
             k: row[k]
             for k in (
@@ -965,6 +968,7 @@ async def admin_list_episodes(
                 "updated_at",
             )
         }
+        episode["link_site"] = row.get("link_site") or episode["site"]
         if isinstance(episode.get("error_message"), str):
             episode["error_message"] = redact_text_urls(episode["error_message"])
         episode["youtube_url"] = f"https://youtube.com/watch?v={row['video_id']}"
@@ -1068,6 +1072,7 @@ async def admin_episode_detail(episode_id: UUIDPath):
                e.error_message, e.blacklisted, e.duration_seconds,
                e.created_at, e.updated_at,
                s.id::text AS source_id, s.name AS source_name, s.site,
+               COALESCE(NULLIF(s.link_site, ''), s.site) AS link_site,
                p.id AS podcast_id, p.display_name AS podcast_name,
                (SELECT COUNT(*) FROM transcript_chunks tc WHERE tc.episode_id = e.id) AS chunk_count,
                (SELECT COALESCE(SUM(tc.word_count), 0) FROM transcript_chunks tc WHERE tc.episode_id = e.id) AS word_count,
@@ -1161,6 +1166,7 @@ async def admin_episode_detail(episode_id: UUIDPath):
     }
 
     episode = dict(row)
+    episode["link_site"] = episode.get("link_site") or episode.get("site")
     if isinstance(episode.get("error_message"), str):
         episode["error_message"] = redact_text_urls(episode["error_message"])
     episode["youtube_url"] = f"https://youtube.com/watch?v={row['video_id']}"

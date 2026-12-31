@@ -774,6 +774,80 @@ async def test_migration_056_episode_transcripts_table_and_cascade(pool):
 
 
 @pytest.mark.asyncio
+async def test_source_link_site_migration_and_backfill(pool):
+    import uuid
+
+    import source_links
+    import source_urls
+
+    column = await pool.fetchval(
+        """
+        SELECT column_default
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'sources' AND column_name = 'link_site'
+        """
+    )
+    assert column == "''::text"
+
+    podcast_id = await pool.fetchval("SELECT id FROM podcasts ORDER BY display_order, id LIMIT 1")
+    patreon_source_id = str(uuid.uuid4())
+    generic_source_id = str(uuid.uuid4())
+    await pool.execute(
+        """
+        INSERT INTO sources (id, podcast_id, name, site, url)
+        VALUES ($1::uuid, $2, 'integration-patreon-rss', 'rss', $3),
+               ($4::uuid, $2, 'integration-generic-rss', 'rss', $5)
+        """,
+        patreon_source_id,
+        podcast_id,
+        source_urls.encrypt_source_url(
+            "https://www.patreon.com/api/rss/u/1/feed?token=secret", patreon_source_id
+        ),
+        generic_source_id,
+        "https://feeds.example/podcast.xml",
+    )
+    patreon_chunk_id = await pool.fetchval(
+        """
+        WITH ep AS (
+            INSERT INTO episodes (source_id, video_id, title, status)
+            VALUES ($1::uuid, '179886750', 'Patreon RSS episode', 'processed')
+            RETURNING id
+        )
+        INSERT INTO transcript_chunks (
+            episode_id, text, chunk_index, start_time, end_time, duration,
+            podcast_id, source_name, episode_title, video_id, site
+        )
+        SELECT ep.id, 'hello', 0, 0, 1, 1,
+               $2, 'integration-patreon-rss', 'Patreon RSS episode', '179886750', 'rss'
+        FROM ep
+        RETURNING id::text
+        """,
+        patreon_source_id,
+        podcast_id,
+    )
+    try:
+        await source_links.backfill_source_link_sites(pool, force=True)
+
+        patreon_row = await pool.fetchrow(
+            "SELECT link_site FROM sources WHERE id = $1::uuid", patreon_source_id
+        )
+        generic_row = await pool.fetchrow(
+            "SELECT link_site FROM sources WHERE id = $1::uuid", generic_source_id
+        )
+        chunk_row = await pool.fetchrow(
+            "SELECT site FROM transcript_chunks WHERE id = $1::uuid", patreon_chunk_id
+        )
+        assert patreon_row["link_site"] == "patreon"
+        assert generic_row["link_site"] == ""
+        assert chunk_row["site"] == "patreon"
+    finally:
+        await pool.execute(
+            "DELETE FROM sources WHERE id = ANY($1::uuid[])",
+            [patreon_source_id, generic_source_id],
+        )
+
+
+@pytest.mark.asyncio
 async def test_worker_complete_process_stores_compact_transcript_and_strips_result(pool):
     import main
     import transcripts

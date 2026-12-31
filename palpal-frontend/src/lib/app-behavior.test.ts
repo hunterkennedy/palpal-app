@@ -62,6 +62,10 @@ describe('chunk watch URL helpers', () => {
     expect(getWatchUrl({ site: 'rss', video_id: '123' })).toBeNull();
     expect(getWatchText({ site: 'rss', video_id: '123' })).toBe('');
     expect(getWatchUrl({ site: 'patreon', video_id: '123' })).toBe('https://www.patreon.com/posts/123');
+    expect(getWatchUrl({
+      site: 'patreon',
+      video_id: 'https://www.patreon.com/creator/posts/slug-123',
+    })).toBe('https://www.patreon.com/creator/posts/slug-123');
     expect(getWatchText({ site: 'patreon', video_id: '123' })).toBe('Watch on Patreon');
     expect(getWatchUrl({ site: 'youtube', video_id: 'abc', start_time: 12.7 })).toBe(
       'https://www.youtube.com/watch?v=abc&t=12s',

@@ -49,9 +49,22 @@ export function isRssSource(hit: SearchHit | ChunkLike): boolean {
 }
 
 /**
- * Generates a Patreon URL for an episode
+ * Generates a Patreon URL for an episode. Patreon RSS GUIDs are usually the
+ * numeric post ID, but some feeds use the full Patreon post URL as the GUID.
  */
 export function getPatreonUrl(episodeId: string): string {
+  const value = episodeId.trim();
+  try {
+    const url = new URL(value);
+    if (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      (url.hostname === 'patreon.com' || url.hostname.endsWith('.patreon.com'))
+    ) {
+      return url.toString();
+    }
+  } catch {
+    // Not an absolute URL; treat it as a post ID below.
+  }
   return `https://www.patreon.com/posts/${encodeURIComponent(episodeId)}`;
 }
 

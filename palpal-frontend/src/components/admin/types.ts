@@ -129,6 +129,7 @@ export interface Episode {
   podcast_name: string;
   source_name: string;
   site: 'youtube' | 'patreon' | 'rss' | string;
+  link_site?: 'youtube' | 'patreon' | 'rss' | string;
   duration_seconds?: number | null;
   youtube_url: string;
   created_at?: string | null;

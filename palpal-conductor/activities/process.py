@@ -136,7 +136,7 @@ async def process_transcript(episode_id: str, transcript: dict, target_words: in
             e.title       AS episode_title,
             e.publication_date,
             s.name        AS source_name,
-            s.site,
+            COALESCE(NULLIF(s.link_site, ''), s.site) AS site,
             s.podcast_id,
             p.display_name AS podcast_name
         FROM episodes e

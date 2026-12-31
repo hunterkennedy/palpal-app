@@ -21,6 +21,7 @@ import caches
 import compat
 import db
 import pipeline_settings
+import source_links
 import source_urls
 import transcripts
 import worker_status
@@ -272,6 +273,7 @@ async def lifespan(app: FastAPI):
     logger.info("DB pool initialised")
     await run_migrations()
     await source_urls.backfill_encrypted_urls()
+    await source_links.backfill_source_link_sites()
     await recover_interrupted_rechunk_runs()
     await recover_interrupted_downloads()
     await start_scheduler()

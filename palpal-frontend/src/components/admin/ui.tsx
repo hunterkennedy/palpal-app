@@ -381,11 +381,32 @@ export function CopyText({
 }
 
 /** Correct public/source URL for an episode. RSS feeds are private-token URLs
- *  and intentionally do not get an external watch link. */
-export function episodeUrl(episode: { site: string; video_id: string; youtube_url?: string }): string | null {
+ *  and get no link unless the source has a separate public link site (e.g. a
+ *  Patreon RSS feed whose posts live on patreon.com). */
+export function episodeUrl(episode: {
+  site: string;
+  link_site?: string | null;
+  video_id: string;
+  youtube_url?: string;
+}): string | null {
+  const site = episode.link_site || episode.site;
+  const value = episode.video_id.trim();
+  if (site === 'patreon') {
+    try {
+      const url = new URL(value);
+      if (
+        (url.protocol === 'http:' || url.protocol === 'https:') &&
+        (url.hostname === 'patreon.com' || url.hostname.endsWith('.patreon.com'))
+      ) {
+        return url.toString();
+      }
+    } catch {
+      // Not an absolute URL; treat it as a post ID below.
+    }
+    return `https://www.patreon.com/posts/${encodeURIComponent(episode.video_id)}`;
+  }
   const videoId = encodeURIComponent(episode.video_id);
-  if (episode.site === 'patreon') return `https://www.patreon.com/posts/${videoId}`;
-  if (episode.site === 'youtube') return `https://www.youtube.com/watch?v=${videoId}`;
+  if (site === 'youtube') return `https://www.youtube.com/watch?v=${videoId}`;
   return null;
 }
 

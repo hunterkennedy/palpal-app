@@ -12,6 +12,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path
 import caches
 import compat
 import db
+import source_links
 import source_urls
 from auth import verify_admin_token
 from helpers import (
@@ -240,9 +241,15 @@ async def create_source(
     pool = db.get_pool()
     source_id = str(uuid.uuid4())
     stored_url = source_urls.encrypt_source_url(url, source_id)
+    link_site = source_links.link_site_for_source(site, url)
     try:
         row = await pool.fetchrow(
-            "INSERT INTO sources (id, podcast_id, name, site, url, enabled, filters) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb) RETURNING id::text",
+            """
+            INSERT INTO sources
+                (id, podcast_id, name, site, url, enabled, filters, link_site)
+            VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8)
+            RETURNING id::text
+            """,
             source_id,
             podcast_id,
             body.name,
@@ -250,6 +257,7 @@ async def create_source(
             stored_url,
             body.enabled,
             json.dumps(filters),
+            link_site,
         )
     except asyncpg.ForeignKeyViolationError:
         raise HTTPException(status_code=404, detail="Podcast not found") from None
@@ -278,17 +286,38 @@ async def update_source(source_id: UUIDPath, body: SourceUpdateRequest):
         url = _normalize_youtube_url(url)
     pool = db.get_pool()
     stored_url = source_urls.encrypt_source_url(url, source_id)
+    link_site = source_links.link_site_for_source(site, url)
     row = await pool.fetchrow(
-        "UPDATE sources SET name=$1, site=$2, url=$3, enabled=$4, filters=$5::jsonb WHERE id=$6::uuid RETURNING podcast_id",
+        """
+        UPDATE sources
+        SET name=$1, site=$2, url=$3, enabled=$4, filters=$5::jsonb, link_site=$7
+        WHERE id=$6::uuid
+        RETURNING podcast_id
+        """,
         body.name,
         site,
         stored_url,
         body.enabled,
         json.dumps(filters),
         source_id,
+        link_site,
     )
     if not row:
         raise HTTPException(status_code=404, detail="Source not found")
+    await pool.execute(
+        """
+        UPDATE transcript_chunks tc
+        SET site = $2,
+            source_name = $3
+        FROM episodes e
+        WHERE tc.episode_id = e.id
+          AND e.source_id = $1::uuid
+          AND (tc.site IS DISTINCT FROM $2 OR tc.source_name IS DISTINCT FROM $3)
+        """,
+        source_id,
+        link_site or site,
+        body.name,
+    )
     caches.bust_podcasts_cache()
     await _audit(
         "source.update",

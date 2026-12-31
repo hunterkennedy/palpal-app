@@ -25,6 +25,7 @@ from typing import Any
 import caches
 import db
 import pipeline_settings as settings
+import source_links
 import source_urls
 from activities.discovery import apply_discovery_results
 from schemas import canonicalize_uuid
@@ -550,6 +551,8 @@ async def apply_source_rebind(source_id: str, job_id: str, *, auto_queue: bool =
             else _coerce_filters(source["filters"])
         )
 
+        target_name = target.get("name") or source["name"]
+        target_link_site = source_links.link_site_for_source(target["site"], target["url"])
         await conn.execute(
             """
             UPDATE sources
@@ -558,15 +561,34 @@ async def apply_source_rebind(source_id: str, job_id: str, *, auto_queue: bool =
                 url = $3,
                 enabled = $4,
                 filters = $5::jsonb,
+                link_site = $7,
                 updated_at = NOW()
             WHERE id = $6::uuid
             """,
-            target.get("name") or source["name"],
+            target_name,
             target["site"],
             source_urls.encrypt_source_url(target["url"], source_id),
             source["enabled"] if target.get("enabled") is None else bool(target["enabled"]),
             target_filters,
             source_id,
+            target_link_site,
+        )
+
+        # Keep chunk denormalized fields in sync with the rebound source so
+        # switching sites immediately updates the frontend's outbound link.
+        await conn.execute(
+            """
+            UPDATE transcript_chunks tc
+            SET site = $2,
+                source_name = $3
+            FROM episodes e
+            WHERE tc.episode_id = e.id
+              AND e.source_id = $1::uuid
+              AND (tc.site IS DISTINCT FROM $2 OR tc.source_name IS DISTINCT FROM $3)
+            """,
+            source_id,
+            target_link_site or target["site"],
+            target_name,
         )
 
         for match in plan.get("matches", []):
