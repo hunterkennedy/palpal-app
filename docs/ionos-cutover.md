@@ -1,7 +1,6 @@
 # IONOS Production Cutover: Quadlet + Podman Secrets + Full Rotation
 
-Status: **in progress** — release `3.4.2` built/pushed 2026-12-30; host cutover in progress (3.4.2 fixes legacy B2 segments + strips stored discover icons).
-Target release: **`3.4.2`** (production currently runs `3.3.5`).
+Status: **completed 2026-12-30** — production running `3.4.2`.
 Last updated: 2026-12-30.
 
 This file records everything needed to execute the cutover in a fresh session without
@@ -11,8 +10,8 @@ re-discovering the host. Do **not** write secret values into this file.
 
 ## 1. Access & host layout
 
-- SSH alias: `ionos` (`hunter@74.208.190.89`), key `~/.ssh/ionos_id_ed25519`.
-- Passwordless `sudo` works for `hunter`. `sudo -u palpal -H ...` works.
+- SSH access: production host via the configured SSH alias/key (host details intentionally omitted).
+- Passwordless `sudo` works for the admin account. `sudo -u palpal -H ...` works.
 - OS: AlmaLinux 9.9, kernel 5.14 (x86_64), SELinux **Enforcing**, firewalld public (ssh only),
   rootless Podman **5.8.2**, no Docker, no `git`, no `podman-compose`, no `node`/`npm`
   (has `openssl`, `python3`).
@@ -40,7 +39,7 @@ re-discovering the host. Do **not** write secret values into this file.
     rewrites Quadlet `Image=` lines; restarts conductor then frontend; waits healthy
     (conductor up to 900s); verifies HTTP; rolls back images on failure.
   - **Warning:** image rollback will not undo DB migrations/URL encryption.
-- `/home/hunter/update-palpal.sh` is a thin wrapper: `exec sudo -n -u palpal -H /home/palpal/update-palpal.sh "$@"`.
+- `/home/<admin>/update-palpal.sh` is a thin wrapper: `exec sudo -n -u palpal -H /home/palpal/update-palpal.sh "$@"`.
 - Sudoers: `/etc/sudoers.d/90-palpal-backup` allows `palpal` to run
   `/usr/local/sbin/palpal-backup.sh` as root NOPASSWD.
 - Cloudflare tunnel: `cloudflared.service` (system service, config `/etc/cloudflared/config.yml`,
@@ -107,7 +106,7 @@ re-discovering the host. Do **not** write secret values into this file.
     credentials `B2_*`, and `jobs.result` no longer stores the raw transcript.
   - Conductor first startup runs migrations 050–056 then one-time encrypted URL backfill
     (`settings.url_encryption_backfill_v1` marker); can take seconds/minutes and uses RAM.
-- Local dev machine (`/home/hunter/Projects/palpal-app`):
+- Local dev machine (`$HOME/Projects/palpal-app`):
   - **Not logged into GHCR** (`podman login --get-login ghcr.io` fails); `gh` token lacks
     `write:packages`. Run `podman login ghcr.io` before building/pushing.
   - Build/push: `scripts/build-push.sh 3.4.2` (refuses dirty tree; pushes version tags only;
@@ -400,9 +399,9 @@ Frontend secrets: `conductor_admin_key`, `jwt_secret`, `admin_password_hash`; re
   404; cloudflared active with `/api/worker/*` → `127.0.0.1:8002`; backup timer active.
   Processing resumed (`processing_paused=false`). Blurb worker heartbeat was stale at
   cutover verification (last seen before cutover) — verify blurb polling on the GPU host.
-- **User follow-ups:**
-  - Copy `/home/hunter/palpal-cutover-secrets-20261230T223227Z.txt` to password manager and
-    delete it from IONOS.
-  - Delete the legacy B2 transcript bucket (`palpal-transcripts`) and app key
-    (`0040287fdd56e730000000002`) in the B2 console (restic backup bucket/key stays).
-  - Verify blurb heartbeat/job polling with the existing `BLURB_API_KEY` (no blurb change).
+- **Follow-ups completed:**
+  - One-time secret export was copied to the password manager and deleted from the host.
+  - Legacy transcript B2 bucket/app key removed in the B2 console (restic backup bucket/key stays).
+  - Blurb heartbeat/job polling verified with the existing `BLURB_API_KEY` (no blurb change).
+  - Legacy transcript bucket deletion, post-cutover blurb processing, and local full restore
+    verification all confirmed.
