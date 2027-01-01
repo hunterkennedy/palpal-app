@@ -276,9 +276,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
           {savedChunks.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <details ref={exportDetailsRef} className="relative">
-                <summary className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl border cursor-pointer list-none transition-colors hover:bg-white/5 min-h-11"
-                  style={{ borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}
-                >
+                <summary className="btn-secondary cursor-pointer list-none">
                   <Download className="w-4 h-4" aria-hidden="true" />
                   Export
                 </summary>
@@ -289,14 +287,14 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                   <button
                     type="button"
                     onClick={() => handleExport('json')}
-                    className="filter-option w-full text-left px-3 py-2 rounded-md text-sm min-h-11"
+                    className="filter-option w-full text-left px-3 py-2.5 rounded-lg text-sm min-h-11"
                   >
                     Download JSON
                   </button>
                   <button
                     type="button"
                     onClick={() => handleExport('markdown')}
-                    className="filter-option w-full text-left px-3 py-2 rounded-md text-sm min-h-11"
+                    className="filter-option w-full text-left px-3 py-2.5 rounded-lg text-sm min-h-11"
                   >
                     Download Markdown
                   </button>
@@ -305,7 +303,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
               <button
                 type="button"
                 onClick={() => setShowClearConfirm(true)}
-                className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 text-gray-200 hover:bg-red-500/10 hover:text-red-300 group min-h-11"
+                className="btn-ghost-danger"
               >
                 <Trash2 className="w-4 h-4" aria-hidden="true" />
                 Clear All
@@ -347,7 +345,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
             <button
               type="button"
               onClick={handleUndo}
-              className="btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-sm min-h-11"
+              className="btn-secondary btn-sm"
             >
               <Undo2 className="w-4 h-4" aria-hidden="true" />
               Undo
@@ -355,7 +353,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
             <button
               type="button"
               onClick={() => setUndoState(null)}
-              className="flex items-center justify-center min-w-11 min-h-11 rounded-full hover:bg-white/10"
+              className="btn-ghost btn-icon"
               aria-label="Dismiss undo message"
             >
               <X className="w-4 h-4" aria-hidden="true" />
@@ -471,8 +469,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                           return (
                             <span
                               title="Context unavailable — this chunk may have been re-indexed or saved without a valid chunk ID"
-                              className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm cursor-not-allowed select-none opacity-40"
-                              style={{ color: 'var(--text-muted)', border: '1px solid var(--border-primary)' }}
+                              className="btn-ghost cursor-not-allowed select-none opacity-40"
                             >
                               <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>Context</span>
@@ -483,8 +480,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                           <button
                             type="button"
                             onClick={() => handleToggleContext(chunk.id)}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 pill-enhanced min-h-11"
-                            style={{ color: 'var(--text-secondary)' }}
+                            className={ctx.expanded ? 'btn-selected' : 'btn-ghost'}
                             aria-label={ctx.expanded ? `Hide context for “${chunk.episode_title}”` : `Show context for “${chunk.episode_title}”`}
                             aria-expanded={ctx.expanded}
                             aria-controls={panelId}
@@ -505,14 +501,10 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                       <button
                         type="button"
                         onClick={() => handleCopySavedQuote(chunk)}
-                        className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 min-h-11 ${
-                          copyFeedback?.chunkId === chunk.id && copyFeedback.ok
-                            ? 'pill-selected'
-                            : 'pill-enhanced'
-                        }`}
+                        className={copyFeedback?.chunkId === chunk.id && copyFeedback.ok ? 'btn-selected' : 'btn-ghost'}
                         style={
                           copyFeedback?.chunkId === chunk.id && !copyFeedback.ok
-                            ? { color: 'var(--error)', borderColor: 'var(--error)' }
+                            ? { color: 'var(--error)' }
                             : undefined
                         }
                         aria-label={`Copy quote from “${chunk.episode_title}”`}
@@ -546,7 +538,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                       <button
                         type="button"
                         onClick={() => handleUnsaveChunk(chunk)}
-                        className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-2xl transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 focus:ring-offset-gray-900 text-gray-200 hover:bg-red-500/10 hover:text-red-300 group min-h-11"
+                        className="btn-ghost-danger"
                         aria-label={`Remove “${chunk.episode_title}” from saved`}
                       >
                         <BookmarkX className="w-4 h-4" aria-hidden="true" />
@@ -589,7 +581,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                               <button
                                 type="button"
                                 onClick={() => fetchContext(chunk.id, ctx.radius)}
-                                className="btn-secondary px-3 py-1.5 text-sm"
+                                className="btn-secondary btn-sm"
                               >
                                 Retry
                               </button>
@@ -607,7 +599,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                           <button
                             type="button"
                             onClick={() => fetchContext(chunk.id, ctx.radius)}
-                            className="btn-secondary px-3 py-1.5 text-sm"
+                            className="btn-secondary btn-sm"
                           >
                             Retry
                           </button>

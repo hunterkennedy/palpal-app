@@ -44,7 +44,7 @@ export default function KeyboardShortcutsDialog({ open, onClose }: KeyboardShort
           <button
             type="button"
             onClick={onClose}
-            className="modal-close-btn min-w-11 min-h-11 flex items-center justify-center"
+            className="btn-ghost btn-icon"
             aria-label="Close keyboard shortcuts"
           >
             <X className="w-5 h-5" aria-hidden="true" />

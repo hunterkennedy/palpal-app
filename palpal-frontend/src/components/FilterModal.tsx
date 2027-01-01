@@ -160,7 +160,7 @@ export default function FilterModal({
           <button
             type="button"
             onClick={onClose}
-            className="modal-close-btn min-w-11 min-h-11 flex items-center justify-center"
+            className="btn-ghost btn-icon"
             aria-label="Close filters"
           >
             <X className="w-5 h-5" />
@@ -310,19 +310,19 @@ export default function FilterModal({
         <div className="p-4 border-t" style={{ borderColor: 'rgba(255, 255, 255, 0.1)' }}>
           <div className="flex gap-3">
             <button
+              type="button"
               onClick={handleReset}
-              className="btn-secondary flex items-center gap-2 px-4 py-3"
-              style={{ display: 'inline-flex', alignItems: 'center' }}
+              className="btn-secondary"
             >
-              <RotateCcw className="w-4 h-4" />
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
               Reset
             </button>
             <button
+              type="button"
               onClick={handleApply}
-              className="btn-primary flex-1 flex items-center justify-center gap-2 px-4 py-3"
-              style={{ display: 'inline-flex', alignItems: 'center' }}
+              className="btn-primary flex-1"
             >
-              <Check className="w-4 h-4" />
+              <Check className="w-4 h-4" aria-hidden="true" />
               Apply Filters
             </button>
           </div>

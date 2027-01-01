@@ -212,7 +212,7 @@ export default function DateRangeFilter({
                 <button
                   type="button"
                   onClick={applyCustomRange}
-                  className="btn-primary w-full px-3 py-2 text-sm"
+                  className="btn-primary btn-sm w-full"
                 >
                   Apply custom range
                 </button>

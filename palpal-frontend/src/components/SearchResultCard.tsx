@@ -313,8 +313,7 @@ export default function SearchResultCard({
             <button
               type="button"
               onClick={handleToggleContext}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 pill-enhanced border min-h-11"
-              style={{ color: 'var(--text-secondary)', borderColor: 'var(--border-primary)' }}
+              className={isExpanded ? 'btn-selected' : 'btn-ghost'}
               aria-label={isExpanded ? 'Hide episode context' : 'Show episode context'}
               aria-expanded={isExpanded}
               aria-controls={contextRegionId}
@@ -335,10 +334,8 @@ export default function SearchResultCard({
           <button
             type="button"
             onClick={handleCopyQuote}
-            className={`flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 border min-h-11 ${
-              quoteCopied ? 'pill-selected' : 'pill-enhanced'
-            }`}
-            style={quoteCopyFailed ? { color: 'var(--error)', borderColor: 'var(--error)' } : undefined}
+            className={quoteCopied ? 'btn-selected' : 'btn-ghost'}
+            style={quoteCopyFailed ? { color: 'var(--error)' } : undefined}
             aria-label={`Copy quote from “${hit.episode_title}”`}
           >
             <span className="inline-flex w-3.5 h-3.5 items-center justify-center flex-shrink-0" aria-hidden="true">
@@ -366,10 +363,8 @@ export default function SearchResultCard({
             <button
               type="button"
               onClick={handleShare}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-2xl text-sm transition-all duration-200 border min-h-11 ${
-                shareCopied ? 'pill-selected' : 'pill-enhanced'
-              }`}
-              style={shareFailed ? { color: 'var(--error)', borderColor: 'var(--error)' } : undefined}
+              className={shareCopied ? 'btn-selected' : 'btn-ghost'}
+              style={shareFailed ? { color: 'var(--error)' } : undefined}
               aria-label={`Copy link to “${hit.episode_title}” at ${hit.start_formatted}`}
             >
               <span className="inline-flex w-3.5 h-3.5 items-center justify-center flex-shrink-0" aria-hidden="true">
@@ -398,9 +393,7 @@ export default function SearchResultCard({
             <button
               type="button"
               onClick={e => { e.stopPropagation(); onSaveToggle(hit); }}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-medium transition-all duration-300 group/save min-h-11 ${
-                isSaved ? 'pill-selected' : 'pill-enhanced'
-              }`}
+              className={`group/save ${isSaved ? 'btn-selected' : 'btn-secondary'}`}
               aria-label={isSaved ? 'Remove from saved' : 'Save this chunk'}
               aria-pressed={isSaved}
             >
@@ -448,7 +441,7 @@ export default function SearchResultCard({
                   <button
                     type="button"
                     onClick={() => fetchContext(radius)}
-                    className="btn-secondary px-3 py-1.5 text-sm"
+                    className="btn-secondary btn-sm"
                   >
                     Retry
                   </button>
@@ -477,7 +470,7 @@ export default function SearchResultCard({
               <button
                 type="button"
                 onClick={() => fetchContext(radius)}
-                className="btn-secondary px-3 py-1.5 text-sm"
+                className="btn-secondary btn-sm"
               >
                 Retry
               </button>

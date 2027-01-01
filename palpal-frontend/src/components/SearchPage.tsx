@@ -978,7 +978,7 @@ export default function SearchPage() {
               <button
                 type="button"
                 onClick={() => setPodcastsRetryNonce(n => n + 1)}
-                className="btn-secondary px-3 py-1.5 text-sm"
+                className="btn-secondary btn-sm"
               >
                 Retry podcast filters
               </button>

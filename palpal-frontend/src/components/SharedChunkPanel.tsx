@@ -73,7 +73,7 @@ export default function SharedChunkPanel({ chunkId }: { chunkId: string }) {
       {failed && !data && (
         <div role="alert" className="flex flex-wrap items-center justify-center gap-3 py-4 text-sm" style={{ color: 'var(--text-secondary)' }}>
           <span>Could not load this shared moment. It may have been re-indexed.</span>
-          <button type="button" onClick={() => void load(radius)} className="btn-secondary px-3 py-1.5 text-sm">
+          <button type="button" onClick={() => void load(radius)} className="btn-secondary btn-sm">
             Retry
           </button>
         </div>
@@ -126,7 +126,7 @@ export default function SharedChunkPanel({ chunkId }: { chunkId: string }) {
           {failed && (
             <div role="alert" className="mt-2 flex flex-wrap items-center justify-center gap-3 text-sm" style={{ color: 'var(--text-muted)' }}>
               <span>Could not load more episode context.</span>
-              <button type="button" onClick={() => void load(radius)} className="btn-secondary px-3 py-1.5 text-sm">
+              <button type="button" onClick={() => void load(radius)} className="btn-secondary btn-sm">
                 Retry
               </button>
             </div>

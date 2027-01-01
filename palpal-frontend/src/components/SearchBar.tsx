@@ -233,14 +233,7 @@ export default function SearchBar({
         <button
           type="button"
           onClick={openFilterModal}
-          className="relative w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-medium transition-all duration-200 min-h-11"
-          style={{
-            background: hasActiveFilters
-              ? 'rgba(255,140,66,0.08)'
-              : 'rgba(255,255,255,0.04)',
-            border: `1px solid ${hasActiveFilters ? 'rgba(255,140,66,0.3)' : 'rgba(255,255,255,0.08)'}`,
-            color: hasActiveFilters ? 'var(--accent-primary)' : 'var(--text-muted)',
-          }}
+          className={`relative w-full ${hasActiveFilters ? 'btn-selected' : 'btn-secondary'}`}
           aria-label="Open filters"
         >
           <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
@@ -283,7 +276,7 @@ export default function SearchBar({
               className="hidden md:flex items-center gap-1.5 flex-shrink-0 rounded-full px-3 py-1.5 text-sm font-medium transition-all duration-200 min-h-11"
               style={{
                 background: !isAllMode ? 'rgba(254,133,0,0.12)' : 'var(--surface-elevated)',
-                border: `1px solid ${!isAllMode ? 'rgba(254,133,0,0.35)' : 'var(--border-secondary)'}`,
+                border: `1px solid ${!isAllMode ? 'rgba(254,133,0,0.55)' : 'var(--border-secondary)'}`,
                 color: !isAllMode ? 'var(--accent-primary)' : 'var(--text-muted)',
               }}
             >
@@ -339,8 +332,7 @@ export default function SearchBar({
               <button
                 type="button"
                 onClick={handleClearSearch}
-                className="flex-shrink-0 flex items-center justify-center min-w-11 min-h-11 mx-1 rounded-full transition-all duration-150 hover:text-[var(--text-primary)]"
-                style={{ color: 'var(--text-muted)' }}
+                className="btn-ghost btn-icon flex-shrink-0 mx-1"
                 aria-label="Clear search"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
@@ -350,12 +342,7 @@ export default function SearchBar({
             {/* Submit */}
             <button
               type="submit"
-              className="flex items-center gap-2.5 px-5 sm:px-7 self-stretch flex-shrink-0 font-semibold text-sm tracking-wide transition-all duration-200 hover:bg-[var(--surface-elevated)]"
-              style={{
-                background: 'var(--surface-primary)',
-                color: 'var(--accent-primary)',
-                borderLeft: '1px solid rgba(254, 133, 0, 0.6)',
-              }}
+              className="search-submit flex items-center gap-2.5 px-5 sm:px-7 self-stretch flex-shrink-0 font-semibold text-sm tracking-wide"
               aria-label="Search"
             >
               <Search className="w-4 h-4 flex-shrink-0" aria-hidden="true" />

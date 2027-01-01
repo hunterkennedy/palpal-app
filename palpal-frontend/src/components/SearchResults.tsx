@@ -195,7 +195,7 @@ export default function SearchResults({
             <button
               type="button"
               onClick={error.action.handler}
-              className="btn-primary inline-flex items-center space-x-2"
+              className="btn-primary"
             >
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
               <span>{error.action.label}</span>
@@ -229,11 +229,11 @@ export default function SearchResults({
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3">
                 {hasActiveFilters && onClearFilters && (
-                  <button type="button" onClick={onClearFilters} className="btn-secondary px-4 py-2 text-sm">
+                  <button type="button" onClick={onClearFilters} className="btn-secondary btn-sm">
                     Clear filters
                   </button>
                 )}
-                <Link href="/about#search-tips" className="btn-secondary px-4 py-2 text-sm">
+                <Link href="/about#search-tips" className="btn-secondary btn-sm">
                   Search tips
                 </Link>
               </div>
@@ -373,7 +373,7 @@ export default function SearchResults({
           <button
             type="button"
             onClick={onRetryLoadMore ?? onLoadMore}
-            className="btn-secondary px-3 py-1.5 text-sm"
+            className="btn-secondary btn-sm"
           >
             Retry loading more
           </button>
@@ -386,7 +386,7 @@ export default function SearchResults({
             type="button"
             onClick={onLoadMore}
             disabled={isLoadingMore}
-            className="flex items-center gap-2 btn-secondary px-6 py-3 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="btn-secondary"
           >
             {isLoadingMore ? (
               <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />

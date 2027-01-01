@@ -54,7 +54,7 @@ export default function AnalyticsOptOutControl() {
         </div>
         <button
           type="button"
-          className="btn-secondary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          className="btn-secondary"
           onClick={toggleAnalytics}
           disabled={analyticsOptOut === null || privacySignal}
         >

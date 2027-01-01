@@ -40,8 +40,7 @@ export default function ChunkContextView({
           type="button"
           onClick={() => onLoadMore()}
           disabled={isLoading}
-          className="w-full flex items-center justify-center gap-2 py-2 mb-3 min-h-11 text-sm rounded-lg transition-colors disabled:opacity-50 hover:opacity-80"
-          style={{ color: 'var(--text-muted)' }}
+          className="btn-ghost btn-sm w-full mb-3"
         >
           {isLoading ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -109,8 +108,7 @@ export default function ChunkContextView({
           type="button"
           onClick={() => onLoadMore()}
           disabled={isLoading}
-          className="w-full flex items-center justify-center gap-2 py-2 mt-3 min-h-11 text-sm rounded-lg transition-colors disabled:opacity-50 hover:opacity-80"
-          style={{ color: 'var(--text-muted)' }}
+          className="btn-ghost btn-sm w-full mt-3"
         >
           {isLoading ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
