@@ -149,23 +149,23 @@ export default function AboutPage({ entries }: { entries: WhatsNewEntry[] }) {
             <div className="text-body space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <a href="https://nextjs.org/" target="_blank" rel="noopener noreferrer" className="card-secondary cursor-pointer">
-                  <h3 className="heading-tertiary mb-2">🚀 <span className="text-orange-400">Next.js</span></h3>
+                  <h3 className="heading-tertiary mb-2">🚀 Next.js</h3>
                   <p className="text-meta">React framework for the frontend and API</p>
                 </a>
                 <a href="https://www.postgresql.org/" target="_blank" rel="noopener noreferrer" className="card-secondary cursor-pointer">
-                  <h3 className="heading-tertiary mb-2">🔍 <span className="text-orange-400">PostgreSQL</span></h3>
+                  <h3 className="heading-tertiary mb-2">🔍 PostgreSQL</h3>
                   <p className="text-meta">Full-text search via tsvector/tsquery</p>
                 </a>
                 <a href="https://github.com/m-bain/whisperX" target="_blank" rel="noopener noreferrer" className="card-secondary cursor-pointer">
-                  <h3 className="heading-tertiary mb-2">🎤 <span className="text-orange-400">WhisperX</span></h3>
+                  <h3 className="heading-tertiary mb-2">🎤 WhisperX</h3>
                   <p className="text-meta">GPU accelerated AI transcription (via blurb)</p>
                 </a>
                 <a href="https://github.com/yt-dlp/yt-dlp" target="_blank" rel="noopener noreferrer" className="card-secondary cursor-pointer">
-                  <h3 className="heading-tertiary mb-2">📺 <span className="text-orange-400">yt-dlp</span></h3>
+                  <h3 className="heading-tertiary mb-2">📺 yt-dlp</h3>
                   <p className="text-meta">Youtube downloader/archive management</p>
                 </a>
                 <a href="https://www.docker.com/" target="_blank" rel="noopener noreferrer" className="card-secondary cursor-pointer">
-                  <h3 className="heading-tertiary mb-2">🐳 <span className="text-orange-400">Docker</span></h3>
+                  <h3 className="heading-tertiary mb-2">🐳 Docker</h3>
                   <p className="text-meta">I hardly know her!</p>
                 </a>
               </div>
@@ -187,7 +187,7 @@ export default function AboutPage({ entries }: { entries: WhatsNewEntry[] }) {
               >
                 <h3 className="heading-tertiary mb-2 flex items-center gap-2">
                   <GithubIcon size={16} className="text-orange-400" />
-                  <span className="text-orange-400">palpal-app</span>
+                  <span>palpal-app</span>
                 </h3>
                 <p className="text-meta">Frontend, conductor pipeline, and infrastructure</p>
               </a>
@@ -199,7 +199,7 @@ export default function AboutPage({ entries }: { entries: WhatsNewEntry[] }) {
               >
                 <h3 className="heading-tertiary mb-2 flex items-center gap-2">
                   <GithubIcon size={16} className="text-orange-400" />
-                  <span className="text-orange-400">blurb</span>
+                  <span>blurb</span>
                 </h3>
                 <p className="text-meta">GPU-accelerated transcription service</p>
               </a>

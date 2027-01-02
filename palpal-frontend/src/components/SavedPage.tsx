@@ -270,7 +270,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
           Saved Chunks
         </h1>
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <p className="text-xl leading-relaxed">
+          <p className="text-body">
             {savedChunks.length} saved chunk{savedChunks.length !== 1 ? 's' : ''} stored only in this browser — not synced or backed up
           </p>
           {savedChunks.length > 0 && (

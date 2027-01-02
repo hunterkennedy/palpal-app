@@ -75,12 +75,13 @@ a:hover {
   color: var(--accent-secondary);
 }
 
-/* Code Blocks */
+/* Inline code: neutral so it reads as a literal, not an accent */
 code {
-  @apply inline px-1.5 py-0.5 rounded text-sm font-mono;
-  background: rgba(31, 31, 31, 0.8);
-  color: var(--accent-primary);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  @apply inline px-1.5 py-0.5 rounded font-mono;
+  font-size: 0.875em;
+  background: rgba(255, 248, 240, 0.06);
+  color: var(--text-primary);
+  border: 1px solid var(--border-primary);
 }
 
 /* Page-specific Components */
@@ -91,12 +92,15 @@ code {
 }
 
 .section-title {
-  @apply text-2xl font-bold mb-6;
-  color: var(--accent-primary);
+  @apply text-xl font-semibold mb-4;
+  color: var(--text-primary);
+  line-height: 1.35;
+  letter-spacing: -0.01em;
 }
 
 .section-text {
-  @apply leading-relaxed text-lg;
+  font-size: 1rem;
+  line-height: 1.75;
   color: var(--text-secondary);
 }
 
@@ -258,21 +262,27 @@ a.card-secondary:hover, button.card-secondary:hover {
 .heading-primary {
   @apply text-3xl md:text-4xl font-bold mb-4;
   color: var(--text-primary);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
 }
 
 .heading-secondary {
   @apply text-xl font-bold mb-4;
   color: var(--text-primary);
+  line-height: 1.35;
+  letter-spacing: -0.015em;
 }
 
 .text-body {
-  @apply leading-relaxed;
+  font-size: 1rem;
+  line-height: 1.65;
   color: var(--text-secondary);
 }
 
 .text-meta {
   @apply text-sm;
   color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .text-subtle {
@@ -282,6 +292,8 @@ a.card-secondary:hover, button.card-secondary:hover {
 .heading-tertiary {
   @apply font-semibold mb-1;
   color: var(--text-primary);
+  font-size: 1rem;
+  line-height: 1.4;
 }
 
 /* Button System
@@ -560,15 +572,15 @@ mark {
 }
 
 .search-submit {
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
-  color: var(--bg-tertiary);
-  border-left: 1px solid rgba(255, 170, 51, 0.45);
-  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  background: var(--surface-primary);
+  color: var(--accent-primary);
+  border-left: 1px solid rgba(254, 133, 0, 0.45);
+  transition: background-color 0.16s ease, color 0.16s ease;
 }
 
 .search-submit:hover {
-  background: linear-gradient(135deg, var(--accent-light), var(--accent-primary));
-  color: var(--bg-tertiary);
+  background: var(--surface-elevated);
+  color: var(--accent-light);
 }
 
 .search-bar-enhanced .btn-ghost:focus-visible {
