@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { AlertTriangle, RefreshCw, ChevronDown, X } from 'lucide-react';
+import { AlertTriangle, RefreshCw, ChevronDown, X, SearchX } from 'lucide-react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { SearchHit, ErrorState } from '@/types';
@@ -217,31 +217,44 @@ export default function SearchResults({
 
   if (results.length === 0) {
     return (
-      <div className="empty-state" role="status" aria-live="polite">
-        <div className="text-center py-8">
-          {hasSearched ? (
-            <>
-              <p className="text-body mb-4">No results found for &ldquo;{query}&rdquo;</p>
+      <div className="content-card p-5 sm:p-6">
+        {hasSearched ? (
+          <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+            <div
+              className="flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center"
+              style={{
+                background: 'rgba(254, 133, 0, 0.1)',
+                border: '1px solid rgba(254, 133, 0, 0.35)',
+                color: 'var(--accent-primary)',
+              }}
+              aria-hidden="true"
+            >
+              <SearchX className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1" role="status" aria-live="polite">
+              <h2 className="text-lg font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                No results found for &ldquo;{query}&rdquo;
+              </h2>
               <p className="text-meta mb-2">Try different keywords or broaden your filters.</p>
-              <p className="text-meta mb-5">
+              <p className="text-meta">
                 Search tip: use <code>&quot;exact phrase&quot;</code>, <code>-exclude</code> to remove a word,
                 or <code>OR</code> to match either term.
               </p>
-              <div className="flex flex-wrap items-center justify-center gap-3">
-                {hasActiveFilters && onClearFilters && (
-                  <button type="button" onClick={onClearFilters} className="btn-secondary btn-sm">
-                    Clear filters
-                  </button>
-                )}
-                <Link href="/about#search-tips" className="btn-secondary btn-sm">
-                  Search tips
-                </Link>
-              </div>
-            </>
-          ) : (
-            <p className="text-meta">Press Enter to search</p>
-          )}
-        </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 sm:flex-shrink-0">
+              {hasActiveFilters && onClearFilters && (
+                <button type="button" onClick={onClearFilters} className="btn-secondary btn-sm">
+                  Clear filters
+                </button>
+              )}
+              <Link href="/about#search-tips" className="btn-ghost btn-sm">
+                Search tips
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <p className="text-meta text-center" role="status" aria-live="polite">Press Enter to search</p>
+        )}
       </div>
     );
   }
@@ -338,7 +351,7 @@ export default function SearchResults({
 
             {/* Results in this group */}
             <div
-              className={`${groupBy !== 'none' ? 'ml-4 space-y-4' : 'space-y-4'}`}
+              className={`${groupBy !== 'none' ? 'ml-4 space-y-5' : 'space-y-5'}`}
               role="list"
               aria-label={groupBy !== 'none' ? `${getGroupTitle(groupKey, hits)} results` : 'Search results list'}
             >

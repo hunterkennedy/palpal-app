@@ -112,7 +112,7 @@ export default function SharedChunkPanel({ chunkId }: { chunkId: string }) {
               )}
             </div>
           </div>
-          <div className="card-secondary mb-2">
+          <div className="excerpt-block mb-2">
             <p className="text-body">{matched.text}</p>
           </div>
           <ChunkContextView

@@ -366,15 +366,15 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
       <div className="section-container">
         {loading ? (
           <section role="status" aria-live="polite">
-            <div className="card-primary text-center">
+            <div className="content-card p-6 text-center">
               <div className="spinner" aria-hidden="true"></div>
               <p className="text-body">Loading saved chunks...</p>
             </div>
           </section>
         ) : savedChunks.length === 0 ? (
           <section>
-            <div className="card-primary text-center">
-              <BookmarkX className="w-20 h-20 mx-auto mb-6" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+            <div className="empty-state">
+              <BookmarkX className="w-12 h-12 mx-auto mb-4" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
               <h2 className="heading-secondary">No saved chunks yet</h2>
               <p className="text-body max-w-lg mx-auto mb-6">
                 Save your favorite podcast moments by clicking the &quot;Save&quot; button on search results.
@@ -388,7 +388,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
           </section>
         ) : (
           <section>
-            <div className="space-y-6">
+            <div className="space-y-5">
               {savedChunks.map((chunk, index) => {
                 const ctx = getContextState(chunk.id);
                 const panelId = contextPanelId(chunk.id);
@@ -396,7 +396,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                 return (
                 <article
                   key={chunk.id}
-                  className="card-primary"
+                  className="content-card p-5 sm:p-6"
                   aria-labelledby={headingId}
                 >
                   {/* Chunk Header */}
@@ -415,7 +415,7 @@ export default function SavedPage({ onSaveStatusChange }: SavedPageProps) {
                       </div>
                     </div>
 
-                    <div className="card-secondary">
+                    <div className="excerpt-block">
                       <p className="text-body">
                         {chunk.text}
                       </p>

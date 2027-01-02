@@ -105,9 +105,10 @@ code {
 }
 
 .empty-state {
-  @apply rounded-xl p-12 border text-center;
-  background: rgba(42, 42, 42, 0.3);
-  border-color: rgba(255, 255, 255, 0.08);
+  @apply rounded-xl px-6 py-10 border text-center;
+  background: rgba(42, 42, 42, 0.45);
+  border-color: var(--border-primary);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
 }
 
 .spinner {
@@ -256,6 +257,29 @@ a.card-secondary:hover, button.card-secondary:hover {
   border-color: var(--border-accent);
   backdrop-filter: blur(12px);
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+}
+
+/* Shared surface for result/saved cards */
+.content-card {
+  @apply rounded-xl border;
+  background: rgba(42, 42, 42, 0.65);
+  border-color: var(--border-primary);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+}
+
+.content-card:focus-within {
+  border-color: rgba(254, 133, 0, 0.45);
+  box-shadow:
+    0 0 0 2px rgba(254, 133, 0, 0.35),
+    0 4px 12px rgba(0, 0, 0, 0.18);
+}
+
+/* Inset transcript excerpt used by results and saved clips */
+.excerpt-block {
+  border-radius: 0.75rem;
+  padding: 0.875rem 1rem;
+  background: rgba(255, 248, 240, 0.035);
+  border: 1px solid var(--border-secondary);
 }
 
 /* Text Components */
@@ -658,6 +682,8 @@ mark {
   .card-primary,
   .card-secondary,
   .card-elevated,
+  .content-card,
+  .excerpt-block,
   .filter-dropdown,
   .search-bar-enhanced,
   .modal-content {

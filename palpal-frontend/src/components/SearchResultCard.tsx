@@ -194,7 +194,7 @@ export default function SearchResultCard({
     <article
       id={hit.id ? `chunk-${hit.id}` : undefined}
       role="listitem"
-      className="card-primary hover:border-orange-500/50 focus-within:ring-2 focus-within:ring-orange-500 focus-within:ring-offset-2 focus-within:ring-offset-gray-900 transition-all duration-200 group relative"
+      className="content-card p-5 sm:p-6 group relative"
       aria-labelledby={`result-${groupKey}-${index}-title`}
       aria-describedby={`result-${groupKey}-${index}-content result-${groupKey}-${index}-meta`}
     >
@@ -239,7 +239,7 @@ export default function SearchResultCard({
           )}
         </div>
 
-        <div className="prose max-w-none">
+        <div className="excerpt-block prose max-w-none">
           {hit.text_highlighted ? (
             <p
               id={`result-${groupKey}-${index}-content`}
